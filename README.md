@@ -14,9 +14,11 @@ Get audio ready for your guitar videos and highlight reels. Trim a song, cut a c
 - **Paste a link**, a playlist or a list of songs, or search by name.
 - **MP3 or WAV.** MP3 for smaller files, WAV for editing.
 - **See what you already have**, so you don't save it twice.
-- **Search again** from your recent searches. Clear them whenever you like.
+- **Search again** from your recent searches. Remove one with its X, or clear them all.
 
 ![Search results](docs/results.png)
+
+![Recent searches on the first page, each with an X to remove it](docs/recent.png)
 
 **Edit**
 

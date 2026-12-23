@@ -571,6 +571,7 @@ ICONS = {
     "save": (joined((12, 3.6), (12, 15.6)) + joined((7, 10.8), (12, 15.6), (17, 10.8))
              + joined((5.4, 20.4), (18.6, 20.4)), ()),
     "waiting": (joined((12, 6.8), (12, 12), (15.4, 14)), ((12, 12, 9),)),
+    "remove": (joined((6, 6), (18, 18)) + joined((18, 6), (6, 18)), ()),
     "error": (joined((12, 7.4), (12, 12.6)) + ((12, 16.4, 12, 16.4),), ((12, 12, 9),)),
     "left": (joined((14.8, 5.6), (8.4, 12), (14.8, 18.4)), ()),
     "right": (joined((9.2, 5.6), (15.6, 12), (9.2, 18.4)), ()),
@@ -1332,6 +1333,7 @@ class App:
                 ("save", "Save.Icon.Row.TLabel", 20, "muted", "accent"),
                 ("waiting", "Waiting.Icon.Row.TLabel", 20, "muted", "accent"),
                 ("folder", "Done.Icon.Row.TLabel", 20, "accent", None),
+                ("remove", "Remove.Icon.Row.TLabel", 14, "muted", None),
                 ("error", "Error.Icon.Row.TLabel", 20, "error", None)):
             def draw(color):
                 return self.image(icon(part, 2 * px(size / 2), c[color]))
@@ -1341,7 +1343,7 @@ class App:
                 lit = draw(over)
                 states += ("active", lit), ("focus", lit)
             style.element_create(f"{name}.icon", "image", draw(color), *states)
-            around = "Action.shape" if part == "folder" and "Row" in name else "Label.border"
+            around = "Action.shape" if name.startswith(("Done", "Remove")) else "Label.border"
             style.layout(name, [(around, {"sticky": "nswe", "children": [
                 ("Label.padding", {"sticky": "nswe", "children": [
                     (f"{name}.icon", {"sticky": ""})]})]})])
@@ -1435,12 +1437,14 @@ class App:
                 ("focus", box("card", "accent", thick)))
         style.layout("Row.TFrame", [("Row.shape", {"sticky": "nswe"})])
 
-        # Edit and the folder in a saved song's row: part of the row until reached with Tab.
+        # The buttons inside a row look like part of it until reached with Tab.
+        small = 2 * radius + px(2)
+
         def flat(fill):
-            return self.image(rounded(size, size, radius, c[fill], c[fill], 0, c[fill]))
+            return self.image(rounded(small, small, radius, c[fill], c[fill], 0, c[fill]))
 
         def ringed(fill):
-            return self.image(rounded(size, size, radius, c[fill], c["accent"], thick, c[fill]))
+            return self.image(rounded(small, small, radius, c[fill], c["accent"], thick, c[fill]))
 
         element("Action", radius, flat("card"), ("pressed", flat("fill_press")),
                 ("focus active", ringed("fill")), ("active", flat("fill")),
@@ -1712,32 +1716,34 @@ class App:
         box = self.recent_box = ttk.Frame(self.home)
         box.grid(row=10, column=0, sticky="ew", pady=(px(18), 0))
         box.columnconfigure(0, weight=1)
-        ttk.Label(box, text="Recent searches", style="Strong.TLabel").grid(sticky="w", pady=(0, px(6)))
+        # In line with the icons under it.
+        ttk.Label(box, text="Recent searches", style="Strong.TLabel").grid(
+            sticky="w", padx=(px(9), 0), pady=(0, px(6)))
         ttk.Button(box, text="Clear", width=0, style="Link.TButton", cursor="hand2",
-                   command=self.clear_recent).grid(row=0, column=1, pady=(0, px(6)))
+                   command=self.clear_recent).grid(
+                       row=0, column=1, padx=(0, px(23)), pady=(0, px(6)))
         self.recent_rows = []
         for i in range(RECENT):
             row = ttk.Frame(box, style="Row.TFrame", padding=(px(8), 0), cursor="hand2",
                             takefocus=True)
             row.grid(row=i + 1, column=0, columnspan=2, sticky="ew")
             row.rowconfigure(0, minsize=px(36))
+            row.columnconfigure(1, weight=1)
             icon = ttk.Label(row, style="Waiting.Icon.Row.TLabel")
             icon.grid(padx=(0, px(10)))
             row.words = ttk.Label(row, style="Title.Row.TLabel")
-            row.words.grid(row=0, column=1)
-            row.parts = row, icon, row.words
-            for part in row.parts:
-                part.bind("<ButtonPress-1>",
-                          lambda _e, row=row: self.light_row(row, True, "pressed"))
-                part.bind("<ButtonRelease-1>", lambda _e, i=i: self.release_recent(i))
-            self.wire_row(row, i, self.search_again)
+            row.words.grid(row=0, column=1, sticky="w")
+            row.remove = ttk.Label(row, style="Remove.Icon.Row.TLabel", takefocus=True)
+            row.remove.grid(row=0, column=2, sticky="ns", ipadx=px(3), padx=px(4), pady=px(3))
+            row.parts, row.buttons = (row, icon, row.words, row.remove), (row.remove,)
+            self.wire_row(row, i, self.use_recent)
             self.recent_rows.append(row)
         self.refresh_recent()
 
     def refresh_recent(self):
         for i, row in enumerate(self.recent_rows):
             if i < len(self.recent):
-                self.set_text(row.words, self.recent[i], self.px(430), self.strong)
+                self.set_text(row.words, self.recent[i], self.px(385), self.strong)
                 row.grid()
             else:
                 row.grid_remove()
@@ -1760,20 +1766,20 @@ class App:
         self.save_recent([])
         self.entry.focus()
 
-    def release_recent(self, i):
-        row = self.recent_rows[i]
-        self.light_row(row, False)
-        if self.root.winfo_containing(*self.root.winfo_pointerxy()) in row.parts:
-            self.search_again(i)
-
-    def search_again(self, i):
+    def use_recent(self, i, part):
         words = self.recent[i]
-        self.entry.focus()
-        self.url.set(words)
-        self.search(words)
+        if part is self.recent_rows[i].remove:
+            self.save_recent(self.recent[:i] + self.recent[i + 1:])
+            left = len(self.recent)
+            if self.root.focus_get() in self.recent_rows[left].parts:  # that row has gone
+                (self.recent_rows[left - 1].remove if left else self.entry).focus()
+        else:
+            self.entry.focus()
+            self.url.set(words)
+            self.search(words)
 
-    def wire_row(self, row, i, choose):
-        """Light a row up under the mouse, and let the keyboard reach it."""
+    def wire_row(self, row, i, use):
+        """Light a row up under the mouse, and run use(i, part) when it or a button is chosen."""
         def light(_event):
             # Moving between a row's parts must not make it flicker.
             under = self.root.winfo_containing(*self.root.winfo_pointerxy())
@@ -1782,10 +1788,15 @@ class App:
         for part in row.parts:
             part.bind("<Enter>", light)
             part.bind("<Leave>", light)
-        for key in ("<Return>", "<space>"):
-            row.bind(key, lambda _e: choose(i))
-        row.bind("<Down>", lambda _e: self.move(i + 1))
-        row.bind("<Up>", lambda _e: self.move(i - 1))
+            part.bind("<ButtonPress-1>", lambda event: self.press(row, event.widget))
+            part.bind("<ButtonRelease-1>", lambda _e: self.release(row, i, use))
+        for part in (row, *row.buttons):
+            # Buttons wait for the key to come up, so holding it can't remove several searches.
+            for key in ("Return", "space"):
+                part.bind(f"<{'Key' if part is row else 'KeyRelease'}-{key}>",
+                          lambda _e, part=part: use(i, part))
+            part.bind("<Down>", lambda _e: self.move(i + 1))
+            part.bind("<Up>", lambda _e: self.move(i - 1))
 
     def build_results(self):
         px, found = self.px, self.found
@@ -1838,15 +1849,8 @@ class App:
                           pady=px(8))  # clear of the round corners
             row.parts = (row, row.cover, row.title, row.detail, row.retry, row.check, row.icon,
                          row.edit)
-            for part in row.parts:
-                part.bind("<ButtonPress-1>", lambda event, row=row: self.press(row, event.widget))
-                part.bind("<ButtonRelease-1>", lambda _e, i=i: self.release(i))
-            self.wire_row(row, i, self.pick)
-            for part in (row.edit, row.icon):
-                for key in ("<Return>", "<space>"):
-                    part.bind(key, lambda _e, i=i, part=part: self.open_saved(i, part))
-                part.bind("<Down>", lambda _e, i=i: self.move(i + 1))
-                part.bind("<Up>", lambda _e, i=i: self.move(i - 1))
+            row.buttons = row.edit, row.icon  # once the song is saved
+            self.wire_row(row, i, self.use_result)
             self.rows.append(row)
 
     def empty_cover(self):
@@ -2139,8 +2143,8 @@ class App:
             rows[i].focus()
 
     def aim(self, row, part):
-        """What a click on part of a row is for: Edit, the folder or the row itself."""
-        if part in (row.edit, row.icon) and row.edit.winfo_manager():  # a saved song
+        """What a click on part of a row is for: one of its buttons or the row itself."""
+        if part in row.buttons and row.buttons[0].winfo_manager():
             return part
         return row if part in row.parts else None
 
@@ -2148,29 +2152,28 @@ class App:
         self.light_row(row, True, "pressed")
         self.pressed = self.aim(row, part)
         # A double-click on the arrow must not stop the song it just started.
-        if (part is row.icon and row is self.song_row
+        if (row is self.song_row and part is row.icon
                 and time.monotonic() - self.song_started > .6):
             self.stop_pressed = self.active[1]
             self.draw_ring()
 
-    def release(self, i):
-        self.light_row(self.rows[i], False)
+    def release(self, row, i, use):
+        self.light_row(row, False)
         # Letting go somewhere else is a change of mind.
-        under, row = self.root.winfo_containing(*self.root.winfo_pointerxy()), self.rows[i]
+        under = self.root.winfo_containing(*self.root.winfo_pointerxy())
         if self.stop_pressed:
             stop, self.stop_pressed = self.stop_pressed, None
             if under is row.icon and self.active and stop is self.active[1]:
                 self.stop_processes(stop)
             self.draw_ring()
         elif under and self.aim(row, under) is self.pressed:
-            if self.pressed is row:
-                self.pick(i)
-            else:
-                self.open_saved(i, under)
+            use(i, self.pressed)
 
-    def open_saved(self, i, part):
+    def use_result(self, i, part):
         path = self.saved_file(self.page_videos()[i]["id"])
-        if path:
+        if part is self.rows[i]:
+            self.pick(i)
+        elif path:
             (self.open_edit if part is self.rows[i].edit else self.show_file)(path)
         else:
             self.cannot_edit(MISSING_SONG)
