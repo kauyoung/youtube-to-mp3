@@ -1,4 +1,4 @@
-"""YouTube to MP3: search or paste a link, get an MP3. Uses yt-dlp and ffmpeg."""
+"""YouTube to MP3: save songs as WAV or MP3, and cut clips. Uses yt-dlp and ffmpeg."""
 import ctypes
 import json
 import math
@@ -15,10 +15,10 @@ import threading
 import time
 import unicodedata
 import zlib
-from functools import lru_cache
 from collections import deque
-from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -499,6 +499,8 @@ def edge_distance(x, y, width, height, radius):
 
 
 def mix(top, under, amount):
+    if amount in (0, 1):  # most of a picture is one plain colour or the other
+        return top if amount else under
     return tuple(a * amount + b * (1 - amount) for a, b in zip(top, under))
 
 
@@ -1317,8 +1319,10 @@ class App:
             def draw(color):
                 return self.image(icon(part, 2 * px(size / 2), c[color]))
 
-            states = over and [("disabled", draw("off")), ("active", draw(over)),
-                               ("focus", draw(over))] or []
+            states = [("disabled", draw("off"))] if part == "right" else []
+            if over:
+                lit = draw(over)
+                states += ("active", lit), ("focus", lit)
             style.element_create(f"{part}.icon", "image", draw(color), *states)
             style.layout(name, [("Label.border", {"sticky": "nswe", "children": [
                 ("Label.padding", {"sticky": "nswe", "children": [
@@ -1925,12 +1929,16 @@ class App:
 
     # Search results
 
+    def editing(self):
+        """Whether the Edit screen is open, or waiting behind Settings."""
+        return self.editor is not None and self.editor in (
+            self.view, self.view is self.options and self.before)
+
     def show(self, view):
         """Keep background search results from replacing the editor."""
-        if self.edit_stop and self.editor is not None and view in (self.home, self.found):
-            if self.view is self.editor or self.view is self.options and self.before is self.editor:
-                self.edit_before = view
-                return
+        if self.edit_stop and self.editing() and view in (self.home, self.found):
+            self.edit_before = view
+            return
         if self.view is self.options:
             self.before = view  # wait until Settings is closed
             return
@@ -2164,8 +2172,7 @@ class App:
             badge = (width - size - px(5), height - size - px(5), size, c["accent"],
                      c["card"], CHECK, px(2))
         elif self.kind == "error":
-            tint = mix(rgb(c["error"]), rgb(c["fill"]), .16)
-            photo, logo, back = None, None, "#%02x%02x%02x" % tuple(map(round, tint))
+            photo, logo, back = None, None, blend(c["error"], c["fill"], .16)
             badge = (width / 2, height / 2, px(13), c["error"], c["card"], EXCLAIM, 0)
         self.art_image = tk.PhotoImage(master=self.root, data=artwork(
             width, height, px(8), back, c["fill"], photo, logo, badge))
@@ -2384,8 +2391,7 @@ class App:
         if kind == "open":
             self.show_editor(*value)
         elif kind == "listen_error":
-            editing = self.editor is not None and (self.view is self.editor or
-                      self.view is self.options and self.before is self.editor)
+            editing = self.editing()
             if editing and value != TOO_LONG:
                 self.edit_summary.config(text=clock(self.edit_duration))
                 self.edit_message(value, "Error.Note.TLabel")
@@ -3007,8 +3013,7 @@ class App:
             return
         if self.active:
             self.batch_total += added
-            title, detail, bar = self.song_status()
-            self.update_song_text(title, detail, bar)
+            self.update_song_text(*self.song_status())
         else:
             self.batch_total, self.batch_saved, self.batch_failed = added, 0, 0
             self.batch_summary = ""
@@ -3281,8 +3286,7 @@ class App:
                 self.show_status("Nothing found", "Check the spelling or try different words.", "error")
         if not stop.is_set() and kind == "results" and value:
             self.results = value
-            if self.editor is None or self.view is not self.editor and (
-                    self.view is not self.options or self.before is not self.editor):
+            if not self.editing():
                 self.entry.focus()
             self.show_page(0)
             if self.missing:
