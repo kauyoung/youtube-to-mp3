@@ -9,6 +9,14 @@ Get audio ready for your guitar videos and highlight reels. Trim a song, cut a c
 
 ## What it does
 
+**Get the audio**
+
+- **Paste a link**, a playlist or a list of songs, or search by name.
+- **MP3 or WAV.** MP3 for smaller files, WAV for editing.
+- **See what you already have**, so you don't save it twice.
+
+![Search results](docs/results.png)
+
 **Edit**
 
 - **Trim a song**, or cut a 30, 60 or 90 second clip.
@@ -18,15 +26,7 @@ Get audio ready for your guitar videos and highlight reels. Trim a song, cut a c
 
 ![A clip playing on the Edit screen](docs/edit.png)
 
-**Get the audio**
-
-- **Paste a link**, a playlist or a list of songs, or search by name.
-- **MP3 or WAV.** MP3 for smaller files, WAV for editing.
-- **See what you already have**, so you don't save it twice.
-
 It comes in light and dark, or can match your computer.
-
-![Search results](docs/results.png)
 
 ## Install
 
