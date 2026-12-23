@@ -73,11 +73,12 @@ REASONS = (
     ("getaddrinfo|Failed to resolve|timed out|Unable to connect",
      "Check your internet connection and try again."),
     ("confirm your age|age.restricted", "It has an age limit, so YouTube won\u2019t share it."),
-    ("not a bot|HTTP Error 429", "YouTube wants a break. Try again in a little while."),
-    ("HTTP Error 403", "YouTube blocked it. Updating yt-dlp usually fixes this."),
+    ("not a bot|HTTP Error 429", "YouTube is limiting downloads. Try again in a little while."),
+    ("HTTP Error 403",
+     "YouTube blocked it. Updating the downloader (yt-dlp) usually fixes this."),
     ("private video|video is private", "This video is private."),
-    ("members.only|join this channel", "This video is for channel members only."),
-    ("your country|your location", "This video isn\u2019t available in your country."),
+    ("members.only|join this channel", "This video is for members only."),
+    ("your country|your location", "This video is blocked in your country."),
     ("Premieres in|live event will begin", "This video hasn\u2019t come out yet."),
     ("No space left|not enough space", "Your disk is full. Free up some space and try again."),
     ("Permission denied", "That folder can\u2019t be saved to. Choose another in Settings."),
@@ -439,6 +440,22 @@ def system_is_dark():
         return False
 
 
+def wants_motion():
+    """The computer's own setting for showing animations."""
+    if MAC:
+        return "1" not in subprocess.run(
+            ["defaults", "read", "com.apple.universalaccess", "reduceMotion"],
+            capture_output=True, text=True).stdout
+    on = ctypes.c_int(1)
+    ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0)
+    return bool(on.value)
+
+
+def ease(at):
+    """Start quickly and settle gently, from 0 to 1."""
+    return 1 - (1 - at) ** 3
+
+
 # Tk can't draw smooth rounded corners, so the shapes are small generated images
 # that ttk stretches to fit each widget.
 def rgb(color):
@@ -446,7 +463,7 @@ def rgb(color):
 
 
 def png(width, height, pixel, mirror=""):
-    """Encode an image where pixel(x, y) returns an (r, g, b, a) tuple.
+    """Encode an image where pixel(x, y) returns an (r, g, b, a) tuple, or its finished rows.
 
     mirror is "x" if the left and right halves match, "xy" if top and bottom do too.
     """
@@ -456,7 +473,8 @@ def png(width, height, pixel, mirror=""):
             half += half[::-1][width % 2:]
         return b"\0" + bytes(c for color in half for c in color)
 
-    rows = [line(y) for y in range((height + 1) // 2 if mirror == "xy" else height)]
+    rows = [pixel] if not callable(pixel) else [
+        line(y) for y in range((height + 1) // 2 if mirror == "xy" else height)]
     if mirror == "xy":
         rows += rows[::-1][height % 2:]
 
@@ -467,6 +485,19 @@ def png(width, height, pixel, mirror=""):
     return (b"\x89PNG\r\n\x1a\n"
             + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+
+
+def faded(picture, color, amount):
+    """One of our PNGs, mixed with a colour. Much quicker than drawing it again."""
+    width, height = struct.unpack(">II", picture[16:24])
+    size = struct.unpack(">I", picture[33:37])[0]
+    data = bytearray(zlib.decompress(picture[41:41 + size]))
+    row = 1 + width * 4
+    for channel, under in enumerate(rgb(color)):
+        table = bytes(round(under + (value - under) * amount) for value in range(256))
+        for at in range(1 + channel, len(data), row):
+            data[at:at + width * 4 - channel:4] = data[at:at + width * 4 - channel:4].translate(table)
+    return png(width, height, data)
 
 
 def edge_distance(x, y, width, height, radius):
@@ -1029,7 +1060,7 @@ class App:
         self.root = root
         self.events = queue.Queue()
         self.pending = deque()
-        self.failed = set()
+        self.failed = {}  # why each song didn't work
         self.reminder = "", None  # a short message over the results, and the song it's about
         self.active = None
         self.search_stop = None
@@ -1054,6 +1085,10 @@ class App:
         self.panel_status = "", ""
         self.target = 0
         self.glide_timer = None
+        self.motion = wants_motion()
+        self.motions = {}   # timers of the small animations now running
+        self.height = 0     # the window's, or what it's gliding to
+        self.wave_rise = 1  # how far the Edit screen's waveform has risen
         self.playlist = False
         self.words = ""     # the last search
         self.results = []   # what it found
@@ -1196,6 +1231,7 @@ class App:
             style.map(name, background=[("pressed", c["fill_press"]), ("active", c["fill"])])
         style.map("Icon.Row.TLabel", foreground=[("active", c["accent"])])
         style.configure("Best.Row.TLabel", foreground=c["accent"])
+        style.configure("Error.Row.TLabel", foreground=c["error"])
         style.configure("Edit.Row.TLabel", foreground=c["accent"], font=self.strong)
         for name, color in (("Done", "accent"), ("Error", "error")):
             icon_style = f"{name}.Icon.Row.TLabel"
@@ -1358,7 +1394,8 @@ class App:
     def build(self, saved):
         px, glow = self.px, self.glow
         page = ttk.Frame(self.root, style="Page.TFrame", padding=(0, px(22), 0, 0))
-        page.grid()
+        page.grid(sticky="nw")
+        page.bind("<Configure>", lambda event: self.fit(event.width, event.height))
 
         header = ttk.Frame(page, style="Page.TFrame")
         header.grid(row=0, column=0, sticky="ew", padx=self.shade + px(20))
@@ -1527,7 +1564,7 @@ class App:
         holder.bind("<FocusIn>", lambda _e: holder.state(["focus"]))
         holder.bind("<FocusOut>", lambda _e: holder.state(["!focus"]))
 
-        label(6, "When songs finish")
+        label(6, "After saving")
         self.segments(box, 7, self.finish, CHOICES["Finish"]).grid(pady=(px(6), 0))
 
         label(8, "Appearance")
@@ -1563,9 +1600,9 @@ class App:
         self.song_row = None  # the row of the song being saved, if it's on this page
         self.ring, self.ring_step = tk.PhotoImage(master=self.root), None
         self.ring_size = 2 * px(11)
-        # The tick drawn when a song is saved: the song and when it started.
-        self.tick, self.ticked = tk.PhotoImage(master=self.root), (None, 0)
-        self.stop_pressed = self.tick_timer = None
+        # The tick drawn when a song is saved, and which song it's for.
+        self.tick, self.ticked = tk.PhotoImage(master=self.root), None
+        self.stop_pressed = None
         for i in range(PER_PAGE):
             row = ttk.Frame(found, style="Row.TFrame", padding=(px(6), 0, px(14), 0),
                             cursor="hand2", takefocus=True)
@@ -1580,10 +1617,11 @@ class App:
             row.title.grid(row=1, column=1, sticky="w")
             row.detail = ttk.Label(row, style="Row.TLabel")
             row.detail.grid(row=2, column=1, sticky="w")
+            row.retry = ttk.Label(row, text=" · Click to try again", style="Row.TLabel")
             row.icon = ttk.Label(row, style="Icon.Row.TLabel")
             row.icon.grid(row=0, column=3, rowspan=4, padx=(px(12), 0))
             row.edit = ttk.Label(row, text="Edit", style="Edit.Row.TLabel", padding=(px(10), px(14)))
-            row.parts = (row, row.cover, row.title, row.detail, row.icon, row.edit)
+            row.parts = (row, row.cover, row.title, row.detail, row.retry, row.icon, row.edit)
 
             def light(_event, row=row):
                 # Moving between a row's parts must not make it flicker.
@@ -1624,12 +1662,46 @@ class App:
     def center(self):
         self.root.update_idletasks()
         # The window grows downwards for the other screens, so leave room for that.
-        width, height = self.root.winfo_reqwidth(), self.root.winfo_reqheight() + self.px(300)
+        width, self.height = self.root.winfo_reqwidth(), self.root.winfo_reqheight()
         x = (self.root.winfo_screenwidth() - width) // 2
-        y = max(0, (self.root.winfo_screenheight() - height) // 2 - self.px(30))
-        self.root.geometry(f"+{x}+{y}")
+        y = max(0, (self.root.winfo_screenheight() - self.height - self.px(300)) // 2 - self.px(30))
+        self.root.geometry(f"{width}x{self.height}+{x}+{y}")
         self.color_title_bar()
+        if not MAC:
+            # Windows redraws every widget each time a Tk window changes size, unless told not to.
+            user32, style = ctypes.windll.user32, -26
+            for window in (int(self.root.wm_frame(), 16), self.root.winfo_id()):
+                window = ctypes.c_void_p(window)
+                user32.SetClassLongW(window, style, user32.GetClassLongW(window, style) & ~3)
         self.root.deiconify()
+
+    def animate(self, name, seconds, draw):
+        """Call draw with 0 to 1 until the time is up, in place of any animation by that name."""
+        started = None
+
+        def step():
+            nonlocal started
+            started = started or time.monotonic()
+            at = min((time.monotonic() - started) / seconds, 1)
+            if at < 1:
+                self.motions[name] = self.root.after(15, step)
+            else:
+                self.motions.pop(name, None)
+            draw(at)
+
+        if name in self.motions:
+            self.root.after_cancel(self.motions.pop(name))
+        if self.motion:
+            self.motions[name] = self.root.after_idle(step)
+        else:
+            draw(1)
+
+    def fit(self, width, height):
+        """Glide the window to the height of what it shows."""
+        if self.height and height != self.height:
+            before, self.height = self.root.winfo_height(), height
+            self.animate("window", .2, lambda at: self.root.geometry(
+                f"{width}x{round(before + (height - before) * ease(at))}"))
 
     def shorten(self, text, width, middle=False, font=None):
         measure = (font or self.body).measure
@@ -1695,7 +1767,7 @@ class App:
         link = as_link(self.url.get().strip())
         if link and is_youtube_url(link) and playlist_link(link) or songs_in(self.url.get()):
             return "Show songs"
-        return "Convert to " + self.format.get() if link else "Search YouTube"
+        return "Save as " + self.format.get() if link else "Search YouTube"
 
     def saved_file(self, key):
         """The file saved from a video, preferring the type being saved now."""
@@ -1781,7 +1853,9 @@ class App:
     def load_cover(self, showing, i, video_id):
         if showing == self.showing:
             data = fetch_thumbnail(self.process, THUMBNAIL % video_id, *self.cover_size)
-            self.events.put(("cover", (showing, i, video_id, data)))
+            if data:
+                self.events.put(("cover", (showing, i, video_id, artwork(
+                    *self.cover_size, self.px(6), self.c["raised_edge"], None, data))))
 
     def back(self):
         if self.view is self.options:
@@ -1864,8 +1938,9 @@ class App:
             style = {"done": "Done.Icon", "error": "Error.Icon"}.get(state, "Icon")
             row.icon.config(text=ROW_ICONS[state], style=f"{style}.Row.TLabel",
                             image=self.ring if key == working
-                            else self.tick if key == self.ticked[0] else "")
+                            else self.tick if key == self.ticked else "")
             width = self.px(326)
+            row.retry.grid_remove()
             if key == working:
                 self.song_row = row
                 row.edit.grid_remove()
@@ -1877,6 +1952,12 @@ class App:
             else:
                 row.edit.grid_remove()
             row.title.config(text=self.shorten(video["title"], width, font=self.strong))
+            if state == "error":
+                why = re.split(r"\. |\.$|, so | and try ", self.failed[key])[0]
+                why = self.shorten(why, width - row.retry.winfo_reqwidth())
+                row.detail.config(text=why, style="Error.Row.TLabel")
+                row.retry.grid(row=2, column=1, sticky="w", padx=(row.detail.winfo_reqwidth(), 0))
+                continue
             duration = video.get("duration")
             length = f" · {clock(duration)}" if duration else ""
             if state == "done":
@@ -1889,7 +1970,7 @@ class App:
         self.refresh_heading()
 
     def refresh_heading(self):
-        text = self.batch_summary or f"Click a song to get the {self.format.get()}"
+        text = self.batch_summary or "Choose a song to save"
         if self.active:
             text = self.step
             if self.batch_total > 1:
@@ -1917,19 +1998,17 @@ class App:
             self.ring.config(data=progress_ring(
                 self.ring_size, max(2, self.px(2.5)), self.c["raised_edge"],
                 self.c["muted" if self.step == "Getting ready" else "accent"],
-                start, length, 1 - (1 - grow) ** 3, stop=.7 if pressed else 1))
+                start, length, ease(grow), stop=.7 if pressed else 1))
 
-    def draw_tick(self):
+    def draw_tick(self, at):
         """The full ring fades while its square turns into a tick."""
-        at = (time.monotonic() - self.ticked[1]) / .45
-        if at >= 1:
-            self.ticked = None, 0
+        if at == 1:
+            self.ticked = None
             self.refresh_results()
             return
         self.tick.config(data=progress_ring(
             self.ring_size, max(2, self.px(2.5)), self.c["accent"], self.c["accent"],
-            shown=1 - at, stop=max(1 - at * 4, 0), tick=1 - (1 - max(at - .25, 0) / .75) ** 3))
-        self.tick_timer = self.root.after(16, self.draw_tick)
+            shown=1 - at, stop=max(1 - at * 4, 0), tick=ease(max(at - .25, 0) / .75)))
 
     def draw_art(self):
         c, px = self.c, self.px
@@ -2167,7 +2246,9 @@ class App:
             if self.edit_duration <= LENGTHS[self.edit_length.get()]:
                 self.edit_length.set("Full song")
             self.edit_ready = True
+            self.wave_rise = 0
             self.change_length(initial=True)
+            self.animate("wave", .35, self.raise_wave)
         elif kind == "export":
             selection, saved, message, good = value
             if saved:
@@ -2292,7 +2373,7 @@ class App:
             wave.create_rectangle(start, px(5), end, height - px(5), fill=c["glow"], outline="")
             for i, peak in enumerate(self.edit_peaks):
                 mid = x + (i + .5) * width / len(self.edit_peaks)
-                half = max(px(1), peak * (height / 2 - px(8)))
+                half = max(px(1), peak * self.wave_rise * (height / 2 - px(8)))
                 wave.create_line(mid, height / 2 - half, mid, height / 2 + half, capstyle="round",
                                  fill=c["accent"] if start <= mid <= end else c["off"],
                                  width=max(1, px(2)))
@@ -2303,6 +2384,10 @@ class App:
                                   outline=c["accent"], width=max(1, px(2)))
         self.play_line = wave.create_line(0, px(5), 0, height - px(5), fill=c["text"], state="hidden")
         self.move_play_line()
+
+    def raise_wave(self, at):
+        self.wave_rise = ease(at)
+        self.draw_wave()
 
     def drag_wave(self, event):
         if not self.edit_ready:
@@ -2368,7 +2453,7 @@ class App:
         selection = self.edit_selection
         full = selection == (0., self.edit_duration)
         if kind == "save" and full:
-            self.edit_message("Nothing trimmed yet")
+            self.edit_message("Trim the song first")
             return
         samples = self.edit_samples(selection)
         start, end = selection
@@ -2853,7 +2938,7 @@ class App:
         self.bar.stop()
         self.loaders.shutdown(wait=False, cancel_futures=True)
         self.root.after_cancel(self.poll_timer)
-        for timer in (self.glide_timer, self.tick_timer):
+        for timer in (self.glide_timer, *self.motions.values()):
             if timer:
                 self.root.after_cancel(timer)
         self.root.destroy()
@@ -2879,10 +2964,11 @@ class App:
                     self.detail.config(text=progress)
         elif kind == "cover":
             showing, i, video_id, data = value
-            if showing == self.showing and data:
-                self.covers[video_id] = tk.PhotoImage(master=self.root, data=artwork(
-                    *self.cover_size, self.px(6), self.c["raised_edge"], None, data))
-                self.rows[i].cover.config(image=self.covers[video_id])
+            if showing == self.showing:
+                cover = self.covers[video_id] = tk.PhotoImage(master=self.root)
+                self.animate(video_id, .25, lambda at: cover.config(
+                    data=faded(data, self.c["raised_edge"], at) if at < 1 else data))
+                self.rows[i].cover.config(image=cover)
         elif kind == "photo":
             stop, url, data = value
             if stop is self.art_owner and not stop.is_set() and url == self.thumb and data:
@@ -2893,14 +2979,16 @@ class App:
     def reason(text):
         missing = [t for t in ("yt-dlp", "ffmpeg") if not shutil.which(t)]
         if missing:
-            return "Not installed: " + ", ".join(missing)
+            return (" and ".join(missing) + (" are" if missing[1:] else " is")
+                    + " missing. Run the install file again.")
         reason = re.sub(r"^\[[^\]]+\] (\S+: )?", "", text or "")
         for pattern, plain in REASONS:
             if re.search(pattern, reason, re.I):
                 return plain
         if not (shutil.which("node") or shutil.which("deno")):
-            return "Not installed: deno"  # yt-dlp needs one of them for some videos
-        return reason or "Try again in a moment."
+            # yt-dlp needs one of them for some videos.
+            return "deno is missing. Run the install file again."
+        return reason or "Something went wrong. Try again in a moment."
 
     def search_finished(self, stop, kind, value):
         if stop is not self.search_stop:
@@ -2922,7 +3010,7 @@ class App:
             elif kind == "error":
                 self.show_status("Couldn’t search YouTube", self.reason(value), "error")
             elif value:
-                self.show_status("Pick a song", f"Press {self.button_text()} to see the list again.")
+                self.show_status("Choose a song", f"Press {self.button_text()} to see the list again.")
             else:
                 self.show_status("Nothing found", "Check the spelling or try different words.", "error")
         if not stop.is_set() and kind == "results" and value:
@@ -2968,19 +3056,19 @@ class App:
         job = self.active[0]
         cancelled = stop.is_set() and kind != "done"
         self.active = None
-        self.failed.discard(job["key"])
+        self.failed.pop(job["key"], None)
         if kind == "done":
             name = job["key"] + Path(value).suffix.lower()
             self.saved = self.files[name] = value
             save_setting(name, value)
             self.batch_saved += 1
             if self.song_row:
-                self.ticked = job["key"], time.monotonic()
-                self.draw_tick()
+                self.ticked = job["key"]
+                self.animate("tick", .45, self.draw_tick)
             if job["entry"] and self.url.get().strip() == job["entry"]:
                 self.url.set("")
         elif not cancelled:
-            self.failed.add(job["key"])
+            self.failed[job["key"]] = self.reason(value)
             self.batch_failed += 1
         if self.pending:
             self.batch_total -= cancelled
@@ -3006,7 +3094,7 @@ class App:
             self.show_status(self.title, Path(value).suffix[1:].upper() + size, "done")
         else:
             self.batch_summary = "1 song didn’t work"
-            self.show_status("Couldn’t convert this video", self.reason(value), "error")
+            self.show_status("Couldn’t save this song", self.reason(value), "error")
         self.refresh_results()
         if (not self.active and self.batch_saved and not stop.is_set()
                 and self.finish.get() != CHOICES["Finish"][0]):
