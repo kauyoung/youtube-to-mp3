@@ -58,13 +58,13 @@ NOISE = re.compile(
 OTHER_VERSIONS = set("""8d acoustic album alternate analysis bass behind concert cover demo drum drumming
     drums explained extended guitar hour instrumental karaoke lesson live loop mashup nightcore piano
     reaction remake remix reverb scene slowed sped tab tabs teaser trailer tutorial""".split())
-ROW_ICONS = {"": "\ue896", "waiting": "\ue823", "working": "\ue895",
+ROW_ICONS = {"": "\ue896", "waiting": "\ue823",
              "done": "\ue73e", "error": "\ue783"}
 FOLDER_ICON, GEAR_ICON, SEARCH_ICON = "\uf12b", "\ue713", "\ue721"
 LEFT_ICON, RIGHT_ICON = "\ue76b", "\ue76c"
 FONT, STRONG_FONT, ICON_FONT = "Segoe UI", "Segoe UI Semibold", "Segoe MDL2 Assets"
 if MAC:
-    ROW_ICONS = {"": "\u2193", "waiting": "\u25f7", "working": "\u21bb",
+    ROW_ICONS = {"": "\u2193", "waiting": "\u25f7",
                  "done": "\u2713", "error": "\u26a0\ufe0e"}
     FOLDER_ICON, GEAR_ICON, SEARCH_ICON = "\U0001f4c1", "\u2699\ufe0e", "\u2315"
     LEFT_ICON, RIGHT_ICON = "\u2039", "\u203a"
@@ -580,6 +580,41 @@ def logo_cover(x, y, size):
         start = round(middle * size - gap / 2)
         amount *= 1 - max(0, min(x + .5, start + gap) - max(x - .5, start))
     return amount
+
+
+def progress_ring(size, line, track, fill, start=0, length=1, grow=1, shown=1, stop=0, tick=0):
+    """A clear-centred ring, part filled clockwise, with a stop square or tick inside.
+
+    start and length are parts of a turn. grow, shown, stop and tick go from 0 to 1.
+    """
+    track, fill = rgb(track), rgb(fill)
+    radius = (size - line) / 2 * (.5 + .5 * grow)
+    ends = [(radius * math.sin(turn * math.tau), -radius * math.cos(turn * math.tau))
+            for turn in (start, start + length)]
+    square, unit = 2 * round(size * .15) * stop, size * .6
+    x1, y1, x2, y2 = CHECK[0]
+    first, second = min(tick / .35, 1), max(tick - .35, 0) / .65
+    marks = [(x1, y1, x1 + (x2 - x1) * first, y1 + (y2 - y1) * first)]
+    x1, y1, x2, y2 = CHECK[1]
+    marks.append((x1, y1, x1 + (x2 - x1) * second, y1 + (y2 - y1) * second))
+
+    def pixel(px, py):
+        x, y = px + .5 - size / 2, py + .5 - size / 2
+        away = abs(math.hypot(x, y) - radius)
+        ring, inside, color = cover(away - line / 2) * shown * grow, 0, fill
+        if square:
+            inside = grow * cover(edge_distance(x + square / 2, y + square / 2,
+                                                square, square, square * .2))
+        if tick:
+            near = min(stroke_distance(x / unit, y / unit, mark) for mark in marks)
+            inside = cover(near * unit - line * .3)
+        if ring > inside:
+            if (math.atan2(x, -y) / math.tau - start) % 1 > length:
+                away = min(math.hypot(x - ex, y - ey) for ex, ey in ends)
+            color = mix(fill, track, cover(away - line / 2) if length else 0)
+        return tuple(round(c) for c in color) + (round(255 * max(ring, inside)),)
+
+    return png(size, size, pixel)
 
 
 def app_icon(size):
@@ -1103,6 +1138,7 @@ class App:
         self.menu.config(**self.menu_colors())
         self.no_cover.config(data=self.empty_cover())
         self.draw_art()
+        self.draw_ring()
         if self.editor is not None:
             self.wave.config(bg=self.c["fill"])
             self.draw_wave()
@@ -1401,7 +1437,10 @@ class App:
         self.detail.grid(row=2, column=0, sticky="w")
         self.percent = ttk.Label(area, style="Panel.TLabel")
         self.percent.grid(row=2, column=1, sticky="e")
-        self.bar = ttk.Progressbar(area, maximum=100, style="Slim.Horizontal.TProgressbar")
+        self.progress = tk.DoubleVar()  # also drives the ring in the song's own row
+        self.progress.trace_add("write", self.draw_ring)
+        self.bar = ttk.Progressbar(area, maximum=100, variable=self.progress,
+                                   style="Slim.Horizontal.TProgressbar")
         self.show_button = ttk.Button(panel, text="Show in folder", style="Raised.TButton",
                                       command=self.show_file)
 
@@ -1521,12 +1560,19 @@ class App:
         self.cover_size = px(80), px(45)
         self.no_cover = self.image(self.empty_cover())
         self.rows = []
+        self.song_row = None  # the row of the song being saved, if it's on this page
+        self.ring, self.ring_step = tk.PhotoImage(master=self.root), None
+        self.ring_size = 2 * px(11)
+        # The tick drawn when a song is saved: the song and when it started.
+        self.tick, self.ticked = tk.PhotoImage(master=self.root), (None, 0)
+        self.stop_pressed = self.tick_timer = None
         for i in range(PER_PAGE):
             row = ttk.Frame(found, style="Row.TFrame", padding=(px(6), 0, px(14), 0),
                             cursor="hand2", takefocus=True)
             row.grid(row=i + 1, column=0, columnspan=5, sticky="nsew")
             found.rowconfigure(i + 1, weight=1, uniform="row")
             row.columnconfigure(1, weight=1)
+            row.columnconfigure(3, minsize=px(12) + self.ring_size)  # icons share a centre
             row.rowconfigure((0, 3), weight=1)  # centres the text
             row.cover = ttk.Label(row, style="Row.TLabel")
             row.cover.grid(row=0, column=0, rowspan=4, padx=(0, px(12)))
@@ -1547,8 +1593,7 @@ class App:
             for part in row.parts:
                 part.bind("<Enter>", light)
                 part.bind("<Leave>", light)
-                part.bind("<ButtonPress-1>", lambda _e, row=row: self.light_row(
-                    row, True, "pressed"))
+                part.bind("<ButtonPress-1>", lambda event, row=row: self.press(row, event.widget))
                 part.bind("<ButtonRelease-1>", lambda _e, i=i: self.release(i))
             row.bind("<Return>", lambda _e, i=i: self.pick(i))
             row.bind("<space>", lambda _e, i=i: self.pick(i))
@@ -1759,11 +1804,24 @@ class App:
             elif i < PER_PAGE and self.rows[i].winfo_ismapped():
                 self.rows[i].focus()
 
+    def press(self, row, part):
+        self.light_row(row, True, "pressed")
+        # A double-click on the arrow must not stop the song it just started.
+        if (part is row.icon and row is self.song_row
+                and time.monotonic() - self.song_started > .6):
+            self.stop_pressed = self.active[1]
+            self.draw_ring()
+
     def release(self, i):
         self.light_row(self.rows[i], False)
         # Letting go somewhere else is a change of mind.
         under = self.root.winfo_containing(*self.root.winfo_pointerxy())
-        if under is self.rows[i].edit:
+        if self.stop_pressed:
+            stop, self.stop_pressed = self.stop_pressed, None
+            if under is self.rows[i].icon and self.active and stop is self.active[1]:
+                self.stop_processes(stop)
+            self.draw_ring()
+        elif under is self.rows[i].edit:
             path = self.saved_file(self.page_videos()[i]["id"])
             if path:
                 self.open_edit(path)
@@ -1797,14 +1855,22 @@ class App:
     def refresh_results(self):
         waiting = {job["key"] for job in self.pending}
         working = self.active and self.active[0]["key"]
+        self.song_row = None
         for row, video in zip(self.rows, self.page_videos()):
             key = video["id"]
             saved = self.saved_file(key)
-            state = ("working" if key == working else "waiting" if key in waiting
+            state = ("waiting" if key in waiting
                      else "error" if key in self.failed else "done" if saved else "")
             style = {"done": "Done.Icon", "error": "Error.Icon"}.get(state, "Icon")
-            row.icon.config(text=ROW_ICONS[state], style=f"{style}.Row.TLabel")
+            row.icon.config(text=ROW_ICONS[state], style=f"{style}.Row.TLabel",
+                            image=self.ring if key == working
+                            else self.tick if key == self.ticked[0] else "")
             width = self.px(326)
+            if key == working:
+                self.song_row = row
+                row.edit.grid_remove()
+                row.title.config(text=self.shorten(video["title"], width, font=self.strong))
+                continue
             if state == "done":
                 row.edit.grid(row=0, column=2, rowspan=4)
                 width -= row.edit.winfo_reqwidth()
@@ -1828,11 +1894,42 @@ class App:
             text = self.step
             if self.batch_total > 1:
                 text += f" {self.position()} of {self.batch_total}"
-            if self.percent["text"]:
-                text += f", {self.percent['text']}"
+            percent = self.percent["text"]
+            if self.song_row:
+                self.song_row.detail.config(text=f"{self.step} {percent}", style="Row.TLabel")
+                self.draw_ring()
+            elif percent:
+                text += f", {percent}"
         self.result_heading.config(text=self.reminder[0] or text)
 
     # Progress
+
+    def draw_ring(self, *_args):
+        if not self.song_row:
+            return
+        busy, value = str(self.bar["mode"]) == "indeterminate", self.progress.get()
+        grow = min((time.monotonic() - self.song_started) / .25, 1)
+        pressed = self.stop_pressed or self.active[1].is_set()
+        step = busy, self.dark, self.step, value // 2 if busy else round(value), grow, pressed
+        if step != self.ring_step:
+            self.ring_step = step
+            start, length = (value / 100 % 1, .8) if busy else (0, value / 100)
+            self.ring.config(data=progress_ring(
+                self.ring_size, max(2, self.px(2.5)), self.c["raised_edge"],
+                self.c["muted" if self.step == "Getting ready" else "accent"],
+                start, length, 1 - (1 - grow) ** 3, stop=.7 if pressed else 1))
+
+    def draw_tick(self):
+        """The full ring fades while its square turns into a tick."""
+        at = (time.monotonic() - self.ticked[1]) / .45
+        if at >= 1:
+            self.ticked = None, 0
+            self.refresh_results()
+            return
+        self.tick.config(data=progress_ring(
+            self.ring_size, max(2, self.px(2.5)), self.c["accent"], self.c["accent"],
+            shown=1 - at, stop=max(1 - at * 4, 0), tick=1 - (1 - max(at - .25, 0) / .75) ** 3))
+        self.tick_timer = self.root.after(16, self.draw_tick)
 
     def draw_art(self):
         c, px = self.c, self.px
@@ -1889,7 +1986,7 @@ class App:
         self.target = 0
         if bar:
             self.bar.config(mode="indeterminate" if bar == "busy" else "determinate")
-            self.bar["value"] = 0
+            self.progress.set(0)
             self.bar.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(self.px(9), 0))
             if bar == "busy":
                 self.bar.start(15)
@@ -1900,10 +1997,10 @@ class App:
 
     def glide(self):
         """Ease the bar towards the latest progress instead of jumping."""
-        gap = self.target - self.bar["value"]
+        gap = self.target - self.progress.get()
         self.glide_timer = None
         if str(self.bar["mode"]) == "determinate" and gap > .2:
-            self.bar["value"] += gap * .2
+            self.progress.set(self.progress.get() + gap * .2)
             self.glide_timer = self.root.after(16, self.glide)
 
     # Song editor
@@ -2580,6 +2677,7 @@ class App:
         video = job["video"]
         self.title = video["title"] if video else "Looking up the video…"
         self.step = "Getting ready"
+        self.song_started = time.monotonic()
         self.show_song()
         if video:
             self.song_photo(stop, THUMBNAIL % video["id"])
@@ -2755,8 +2853,9 @@ class App:
         self.bar.stop()
         self.loaders.shutdown(wait=False, cancel_futures=True)
         self.root.after_cancel(self.poll_timer)
-        if self.glide_timer:
-            self.root.after_cancel(self.glide_timer)
+        for timer in (self.glide_timer, self.tick_timer):
+            if timer:
+                self.root.after_cancel(timer)
         self.root.destroy()
 
     def poll(self):
@@ -2875,6 +2974,9 @@ class App:
             self.saved = self.files[name] = value
             save_setting(name, value)
             self.batch_saved += 1
+            if self.song_row:
+                self.ticked = job["key"], time.monotonic()
+                self.draw_tick()
             if job["entry"] and self.url.get().strip() == job["entry"]:
                 self.url.set("")
         elif not cancelled:
