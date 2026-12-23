@@ -1,22 +1,30 @@
 # YouTube → MP3
 
-A small, clean desktop app for Windows and Mac that saves audio as WAV or MP3. No ads, no pop-ups, no account.
+Get audio ready for your guitar videos and highlight reels. Trim a song, cut a clip on the beat, and open it in Reaper or DaVinci Resolve. A small, clean desktop app for Windows and Mac, with no ads and no account.
 
 > [!IMPORTANT]
-> **Personal use only.** Only download videos or audio that you own, that are free to share, or that you have permission to download. Please read the [legal notice](#legal-notice) first.
+> **Only download videos you own or have permission to download.** Please read the [legal notice](#legal-notice) first.
 
-![Search results in the light look](docs/results.png)
+![The Edit screen in the dark look](docs/edit.png)
 
 ## What it does
 
-- **Search or paste.** Type a song name, or paste a link, a playlist or a list of songs.
-- **WAV or MP3.** WAV for editing, MP3 for smaller files.
-- **Marks the best version** and the songs you already have.
-- **Edit screen.** Trim a song, cut a 30, 60 or 90 second clip, and start and end it on a beat.
-- **Works with your editor.** Open the song in Reaper, or send it to DaVinci Resolve with a marker on every beat.
-- **Light and dark**, or automatic to match your computer.
+**Edit**
 
-![The Edit screen in the dark look](docs/edit.png)
+- **Trim a song**, or cut a 30, 60 or 90 second clip.
+- **Start and end on a beat.** The app finds the beat and shows the speed, and the key when it's clear.
+- **Open in Reaper** with the clip on a track and the speed already set.
+- **Send to DaVinci Resolve** with a marker on every beat.
+
+**Get the audio**
+
+- **Paste a link**, a playlist or a list of songs, or search by name.
+- **WAV or MP3.** WAV for editing, MP3 for smaller files.
+- **See what you already have**, so you don't save it twice.
+
+It comes in light and dark, or can match your computer.
+
+![Search results in the light look](docs/results.png)
 
 ## Install
 
@@ -49,7 +57,7 @@ The app has no account, ads or tracking. Your settings and the list of saved son
 ## Legal notice
 
 - This app is for personal use. You are responsible for how you use it.
-- Do not download, share or publish anything protected by copyright unless you own it, its licence allows it, or you have the owner's permission. Laws differ between countries, so check yours.
+- Only download videos you own or have permission to download. That includes videos whose licence allows it. The same goes for sharing or publishing them. Laws differ between countries, so check yours.
 - YouTube's [Terms of Service](https://www.youtube.com/t/terms) restrict downloading. Using this app may go against them.
 - This project does not host or share any music or video, and it does not remove copy protection.
 - It is not affiliated with, endorsed by or sponsored by YouTube, Google, Reaper or Blackmagic Design. Their names belong to their owners and are used only to say what the app works with.
