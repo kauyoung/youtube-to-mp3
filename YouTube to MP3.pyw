@@ -569,7 +569,6 @@ ICONS = {
     "save": (joined((12, 3.6), (12, 15.6)) + joined((7, 10.8), (12, 15.6), (17, 10.8))
              + joined((5.4, 20.4), (18.6, 20.4)), ()),
     "waiting": (joined((12, 6.8), (12, 12), (15.4, 14)), ((12, 12, 9),)),
-    "done": (joined((4.8, 12.6), (9.8, 17.6), (19.6, 7)), ()),
     "error": (joined((12, 7.4), (12, 12.6)) + ((12, 16.4, 12, 16.4),), ((12, 12, 9),)),
     "left": (joined((14.8, 5.6), (8.4, 12), (14.8, 18.4)), ()),
     "right": (joined((9.2, 5.6), (15.6, 12), (9.2, 18.4)), ()),
@@ -1330,7 +1329,7 @@ class App:
                 ("right", "Right.Page.Gear.TButton", 18, "muted", "accent"),
                 ("save", "Save.Icon.Row.TLabel", 20, "muted", "accent"),
                 ("waiting", "Waiting.Icon.Row.TLabel", 20, "muted", "accent"),
-                ("done", "Done.Icon.Row.TLabel", 20, "accent", None),
+                ("folder", "Done.Icon.Row.TLabel", 20, "accent", None),
                 ("error", "Error.Icon.Row.TLabel", 20, "error", None)):
             def draw(color):
                 return self.image(icon(part, 2 * px(size / 2), c[color]))
@@ -1339,10 +1338,10 @@ class App:
             if over:
                 lit = draw(over)
                 states += ("active", lit), ("focus", lit)
-            style.element_create(f"{part}.icon", "image", draw(color), *states)
+            style.element_create(f"{name}.icon", "image", draw(color), *states)
             style.layout(name, [("Label.border", {"sticky": "nswe", "children": [
                 ("Label.padding", {"sticky": "nswe", "children": [
-                    (f"{part}.icon", {"sticky": ""})]})]})])
+                    (f"{name}.icon", {"sticky": ""})]})]})])
         thin, thick = max(1, px(1)), max(2, px(2))
 
         def element(name, border, default, *states):
@@ -1718,12 +1717,12 @@ class App:
         self.tick, self.ticked = tk.PhotoImage(master=self.root), None
         self.stop_pressed = None
         for i in range(PER_PAGE):
-            row = ttk.Frame(found, style="Row.TFrame", padding=(px(6), 0, px(14), 0),
+            row = ttk.Frame(found, style="Row.TFrame", padding=(px(6), 0, px(2), 0),
                             cursor="hand2", takefocus=True)
             row.grid(row=i + 1, column=0, columnspan=5, sticky="nsew")
             found.rowconfigure(i + 1, weight=1, uniform="row")
             row.columnconfigure(1, weight=1)
-            row.columnconfigure(3, minsize=px(12) + self.ring_size)  # icons share a centre
+            row.columnconfigure(3, minsize=px(24) + self.ring_size)  # easy to hit
             row.rowconfigure((0, 3), weight=1)  # centres the text
             row.cover = ttk.Label(row, style="Row.TLabel")
             row.cover.grid(row=0, column=0, rowspan=4, padx=(0, px(12)))
@@ -1732,10 +1731,13 @@ class App:
             row.detail = ttk.Label(row, style="Row.TLabel")
             row.detail.grid(row=2, column=1, sticky="w")
             row.retry = ttk.Label(row, text=" · Click to try again", style="Row.TLabel")
-            row.icon = ttk.Label(row, style="Row.TLabel")
-            row.icon.grid(row=0, column=3, rowspan=4, padx=(px(12), 0))
+            row.check = ttk.Label(row, text="✓", style="Best.Row.TLabel")
+            row.icon = ttk.Label(row, style="Row.TLabel", anchor="center")
+            row.icon.grid(row=0, column=3, rowspan=4, sticky="nsew",
+                          pady=px(8))  # clear of the round corners
             row.edit = ttk.Label(row, text="Edit", style="Edit.Row.TLabel", padding=(px(10), px(14)))
-            row.parts = (row, row.cover, row.title, row.detail, row.retry, row.icon, row.edit)
+            row.parts = (row, row.cover, row.title, row.detail, row.retry, row.check, row.icon,
+                         row.edit)
 
             def light(_event, row=row):
                 # Moving between a row's parts must not make it flicker.
@@ -2054,20 +2056,20 @@ class App:
     def release(self, i):
         self.light_row(self.rows[i], False)
         # Letting go somewhere else is a change of mind.
-        under = self.root.winfo_containing(*self.root.winfo_pointerxy())
+        under, row = self.root.winfo_containing(*self.root.winfo_pointerxy()), self.rows[i]
         if self.stop_pressed:
             stop, self.stop_pressed = self.stop_pressed, None
-            if under is self.rows[i].icon and self.active and stop is self.active[1]:
+            if under is row.icon and self.active and stop is self.active[1]:
                 self.stop_processes(stop)
             self.draw_ring()
-        elif under is self.rows[i].edit:
+        elif under in (row.edit, row.icon) and row.edit.winfo_manager():  # a saved song
             path = self.saved_file(self.page_videos()[i]["id"])
             if path:
-                self.open_edit(path)
+                (self.open_edit if under is row.edit else self.show_file)(path)
             else:
                 self.cannot_edit(MISSING_SONG)
                 self.refresh_results()
-        elif under in self.rows[i].parts:
+        elif under in row.parts:
             self.pick(i)
 
     def pick(self, i):
@@ -2105,6 +2107,7 @@ class App:
                             else f"{state.title()}.Icon.Row.TLabel")
             width = self.px(326)
             row.retry.grid_remove()
+            row.check.grid_remove()
             if key == working:
                 self.song_row = row
                 row.edit.grid_remove()
@@ -2125,12 +2128,16 @@ class App:
             duration = video.get("duration")
             length = f" · {clock(duration)}" if duration else ""
             if state == "done":
-                length += f" · Saved as {Path(saved).suffix[1:].upper()}"
+                length += f"  ✓ Saved as {Path(saved).suffix[1:].upper()}"
             best = "Best version · " if key in self.best else ""
             channel = self.shorten(video.get("channel") or "YouTube",
                                    width - self.body.measure(best + length))
             row.detail.config(text=best + channel + length,
                               style="Best.Row.TLabel" if best else "Row.TLabel")
+            if state == "done":
+                # A label has one colour, so a blue check covers the grey one.
+                before = self.body.measure(row.detail["text"].rpartition("✓")[0])
+                row.check.grid(row=2, column=1, sticky="w", padx=(before, 0))
         self.refresh_heading()
 
     def refresh_heading(self):
@@ -2171,13 +2178,17 @@ class App:
 
     def draw_tick(self, at):
         """The full ring fades while its square turns into a tick."""
-        if at == 1:
-            self.ticked = None
-            self.refresh_results()
-            return
         self.tick.config(data=progress_ring(
             self.ring_size, max(2, self.px(2.5)), self.c["accent"], self.c["accent"],
             shown=1 - at, stop=max(1 - at * 4, 0), tick=ease(max(at - .25, 0) / .75)))
+        if at == 1:
+            self.animate("tick", .8, self.end_tick)
+
+    def end_tick(self, at):
+        """The tick stays a moment, then makes way for the folder button."""
+        if at == 1:
+            self.ticked = None
+            self.refresh_results()
 
     def draw_art(self):
         c, px = self.c, self.px
