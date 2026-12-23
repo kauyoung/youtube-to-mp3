@@ -15,6 +15,7 @@ import threading
 import time
 import unicodedata
 import zlib
+from functools import lru_cache
 from collections import deque
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
@@ -58,17 +59,7 @@ NOISE = re.compile(
 OTHER_VERSIONS = set("""8d acoustic album alternate analysis bass behind concert cover demo drum drumming
     drums explained extended guitar hour instrumental karaoke lesson live loop mashup nightcore piano
     reaction remake remix reverb scene slowed sped tab tabs teaser trailer tutorial""".split())
-ROW_ICONS = {"": "\ue896", "waiting": "\ue823",
-             "done": "\ue73e", "error": "\ue783"}
-FOLDER_ICON, GEAR_ICON, SEARCH_ICON = "\uf12b", "\ue713", "\ue721"
-LEFT_ICON, RIGHT_ICON = "\ue76b", "\ue76c"
-FONT, STRONG_FONT, ICON_FONT = "Segoe UI", "Segoe UI Semibold", "Segoe MDL2 Assets"
-if MAC:
-    ROW_ICONS = {"": "\u2193", "waiting": "\u25f7",
-                 "done": "\u2713", "error": "\u26a0\ufe0e"}
-    FOLDER_ICON, GEAR_ICON, SEARCH_ICON = "\U0001f4c1", "\u2699\ufe0e", "\u2315"
-    LEFT_ICON, RIGHT_ICON = "\u2039", "\u203a"
-    FONT = STRONG_FONT = ICON_FONT = ".AppleSystemUIFont"
+FONT, STRONG_FONT = (".AppleSystemUIFont",) * 2 if MAC else ("Segoe UI", "Segoe UI Semibold")
 REASONS = (
     ("getaddrinfo|Failed to resolve|timed out|Unable to connect",
      "Check your internet connection and try again."),
@@ -511,6 +502,11 @@ def mix(top, under, amount):
     return tuple(a * amount + b * (1 - amount) for a, b in zip(top, under))
 
 
+def blend(top, under, amount):
+    """The same for two named colours, such as "#1a66ad"."""
+    return "#%02x%02x%02x" % tuple(map(round, mix(rgb(top), rgb(under), amount)))
+
+
 def cover(distance):
     return min(max(.5 - distance, 0), 1)
 
@@ -559,6 +555,80 @@ def stroke_distance(x, y, line):
     along = ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy or 1)
     along = min(max(along, 0), 1)
     return math.hypot(x - x1 - along * dx, y - y1 - along * dy)
+
+
+def joined(*points):
+    return tuple((*a, *b) for a, b in zip(points, points[1:]))
+
+
+# Each icon's lines, then its circles as x, y and radius, on a 24 by 24 grid.
+ICONS = {
+    "arrow": (joined((3, 12), (21, 12)) + joined((15.6, 6.6), (21, 12), (15.6, 17.4)), ()),
+    "save": (joined((12, 3.6), (12, 15.6)) + joined((7, 10.8), (12, 15.6), (17, 10.8))
+             + joined((5.4, 20.4), (18.6, 20.4)), ()),
+    "waiting": (joined((12, 6.8), (12, 12), (15.4, 14)), ((12, 12, 9),)),
+    "done": (joined((4.8, 12.6), (9.8, 17.6), (19.6, 7)), ()),
+    "error": (joined((12, 7.4), (12, 12.6)) + ((12, 16.4, 12, 16.4),), ((12, 12, 9),)),
+    "left": (joined((14.8, 5.6), (8.4, 12), (14.8, 18.4)), ()),
+    "right": (joined((9.2, 5.6), (15.6, 12), (9.2, 18.4)), ()),
+    "search": (joined((15.4, 15.4), (20.6, 20.6)), ((10.4, 10.4, 7),)),
+    "folder": (joined((3, 18.6), (3, 5.4), (9, 5.4), (11.6, 8.4), (21, 8.4), (21, 18.6), (3, 18.6)), ()),
+    "gear": (joined(*((12 + r * math.cos(math.radians(a)), 12 + r * math.sin(math.radians(a)))
+                      for tooth in range(0, 361, 45) for r, a in (
+                          (7.2, tooth - 14), (9.8, tooth - 8), (9.8, tooth + 8), (7.2, tooth + 14)))),
+             ((12, 12, 3),)),
+}
+
+
+@lru_cache
+def icon_shape(name, size):
+    """How solid each dot of an icon is. Worked out once, then used for every colour."""
+    (lines, circles), scale = ICONS[name], size / 24
+
+    def solid(px, py):
+        x, y = (px + .5) / scale, (py + .5) / scale
+        near = min([stroke_distance(x, y, line) for line in lines]
+                   + [abs(math.hypot(x - cx, y - cy) - radius) for cx, cy, radius in circles])
+        return round(255 * cover((near - 1) * scale))
+
+    return [[solid(px, py) for px in range(size)] for py in range(size)]
+
+
+def icon(name, size, color):
+    shape, color = icon_shape(name, size), rgb(color)
+    return png(size, size, lambda x, y: color + (shape[y][x],))
+
+
+def play_icon(size, color, stop=False):
+    """A play triangle or stop square with slightly rounded corners."""
+    color, soft = rgb(color), size * .06
+    points = ((-.27, -.27), (.27, -.27), (.27, .27), (-.27, .27)) if stop else (
+        (-.27, -.4), (.45, 0), (-.27, .4))
+    points = [(x * size, y * size) for x, y in points]
+    sides = [(*a, *b) for a, b in zip(points, points[1:] + points[:1])]
+
+    def pixel(px, py):
+        x, y = px + .5 - size / 2, py + .5 - size / 2
+        near = min(stroke_distance(x, y, side) for side in sides)
+        if all((x2 - x1) * (y - y1) >= (y2 - y1) * (x - x1) for x1, y1, x2, y2 in sides):
+            near = -near
+        return color + (round(255 * cover(near - soft)),)
+
+    return png(size, size, pixel)
+
+
+def trim_handle(width, height, radius, color, grip, grip_width, behind, right=False):
+    """One end of the waveform's highlight, with a mark to show it can be dragged."""
+    color, grip, behind = rgb(color), rgb(grip), rgb(behind)
+
+    def pixel(px, py):
+        x, y = (width - px if right else px + 1) - .5, py + .5
+        mark = stroke_distance(x, y, (width / 2, height * .4, width / 2, height * .6))
+        shade = mix(mix(grip, color, cover(mark - grip_width / 2)), behind,
+                    cover(edge_distance(x, y, 4 * (width + height), height, radius)))
+        return tuple(round(c) for c in shade) + (255,)
+
+    return png(width, height, pixel)
 
 
 def artwork(width, height, radius, back, behind, photo=None, logo=None, badge=None):
@@ -707,7 +777,7 @@ def listen_to_song(process, path, duration, stop):
     from array import array
 
     # Keep only a 10 ms envelope and short, evenly spaced pitch windows.
-    rate, hop, count = 4800, 48, 96
+    rate, hop, count = 4800, 48, 480
     energy, onset = array("f"), array("f")
     windows, window = [], bytearray()
     spacing = max(110, round(duration * 100 / 56))
@@ -753,24 +823,21 @@ def listen_to_song(process, path, duration, stop):
     for i in range(0, len(energy), 10):
         total += sum(energy[i:i + 10])
         prefix.append(total)
-    starts = {}
-    for length in (30, 60, 90):
-        if length >= duration:
-            continue
-        candidates = [b for b in beats if b <= duration - length] or range(
-            int((duration - length) * 10) + 1)
-        if isinstance(candidates, range):
-            candidates = (i / 10 for i in candidates)
+    # Suggest the loudest 30 seconds. Every other length starts from there too.
+    start = 0.
+    if duration > 30:
+        candidates = [b for b in beats if b <= duration - 30] or [
+            i / 10 for i in range(int((duration - 30) * 10) + 1)]
 
         def strength(start):
             a = round(start * 10)
-            return prefix[min(len(prefix) - 1, a + length * 10)] - prefix[a]
+            return prefix[min(len(prefix) - 1, a + 300)] - prefix[a]
 
-        starts[length] = max(candidates, key=strength)
+        start = max(candidates, key=strength)
     edges = [round(i * (len(prefix) - 1) / count) for i in range(count + 1)]
     bars = [(prefix[b] - prefix[a]) / max(1, b - a) for a, b in zip(edges, edges[1:])]
     top = max(bars) or 1
-    return duration, [(bar / top) ** .5 for bar in bars], beats, tempo, key, tuning, starts
+    return duration, [bar / top for bar in bars], beats, tempo, key, tuning, start
 
 
 def beat_speed(beats):
@@ -1089,6 +1156,11 @@ class App:
         self.motions = {}   # timers of the small animations now running
         self.height = 0     # the window's, or what it's gliding to
         self.wave_rise = 1  # how far the Edit screen's waveform has risen
+        self.wave_keys = False  # whether it was reached with Tab, so should show it
+        self.wave_parts = {}   # its little pictures, by shape
+        self.wave_over = ""    # which of its handles the mouse is on
+        self.space_down = False
+        self.hint_box, self.hint_label = None, None
         self.playlist = False
         self.words = ""     # the last search
         self.results = []   # what it found
@@ -1139,11 +1211,11 @@ class App:
 
         self.body = font(FONT, 10)
         self.strong = font(STRONG_FONT, 10, "bold" if MAC else "normal")
+        self.under = self.strong.copy()
+        self.under.config(underline=True)
         self.typing = font(FONT, 11)
         self.action = font(FONT, 12, "bold")
         self.heading = font(FONT, 18, "bold")
-        self.arrow = font("Arial", 12)
-        self.icons, self.gear = font(ICON_FONT, 12), font(ICON_FONT, 15)
 
     def use_colors(self):
         """Light or dark. Each is a ttk theme, made the first time it's needed."""
@@ -1201,9 +1273,7 @@ class App:
         style.configure("Page.TFrame", background=c["page"])
         style.configure("Heading.TLabel", background=c["page"], font=self.heading)
         style.configure("Accent.Heading.TLabel", foreground=c["accent"])
-        style.configure("Arrow.Heading.TLabel", foreground=c["muted"], font=self.arrow)
         style.configure("Box.TLabel", background=c["field"], foreground=c["label"])
-        style.configure("Icon.Box.TLabel", foreground=c["muted"], font=self.icons)
         style.configure("Link.Box.TLabel", foreground=c["accent"], font=self.strong)
         style.configure("Panel.TFrame", background=c["fill"])
         style.configure("Panel.TLabel", background=c["fill"], foreground=c["muted"])
@@ -1211,32 +1281,48 @@ class App:
         style.configure("Title.TLabel", font=self.action)
         style.configure("Note.TLabel", foreground=c["muted"])
         style.configure("Error.Note.TLabel", foreground=c["error"])
-        style.configure("Accent.Note.TLabel", foreground=c["accent"])
         style.configure("Summary.TLabel", foreground=c["muted"])
         style.map("Summary.TLabel", foreground=[("active", c["accent"])])
-        style.layout("Gear.TButton", [("Button.padding", {"children": [("Button.label", {})]})])
-        style.configure("Gear.TButton", background=c["page"], foreground=c["muted"],
-                        font=self.gear, width=0, padding=(px(8), px(8), 0, px(8)))
-        style.map("Gear.TButton", background=[], foreground=[
-            ("disabled", c["off"]), ("active", c["accent"]), ("focus", c["accent"])])
-        style.configure("Page.Gear.TButton", background=c["card"], font=self.icons, padding=px(8))
+        style.layout("Link.TButton", [("Button.label", {})])
+        style.configure("Link.TButton", background=c["card"], foreground=c["accent"], font=self.strong)
+        style.map("Link.TButton", background=[], font=[("active", self.under), ("focus", self.under)])
+        style.configure("Gear.TButton", background=c["page"], borderwidth=0,
+                        padding=(px(8), px(8), 0, px(8)))
+        style.map("Gear.TButton", background=[])
+        style.configure("Page.Gear.TButton", background=c["card"], padding=px(7))
         style.configure("Strong.TLabel", foreground=c["label"], font=self.strong)
         style.configure("Error.Strong.TLabel", foreground=c["error"])
         style.configure("Hint.TLabel", background=c["field"], foreground=c["muted"],
                         font=self.typing)
         for name, color, font in (("Row.TLabel", "muted", self.body),
-                                  ("Title.Row.TLabel", "text", self.strong),
-                                  ("Icon.Row.TLabel", "muted", self.icons)):
+                                  ("Title.Row.TLabel", "text", self.strong)):
             style.configure(name, background=c["card"], foreground=c[color], font=font)
             style.map(name, background=[("pressed", c["fill_press"]), ("active", c["fill"])])
-        style.map("Icon.Row.TLabel", foreground=[("active", c["accent"])])
         style.configure("Best.Row.TLabel", foreground=c["accent"])
         style.configure("Error.Row.TLabel", foreground=c["error"])
         style.configure("Edit.Row.TLabel", foreground=c["accent"], font=self.strong)
-        for name, color in (("Done", "accent"), ("Error", "error")):
-            icon_style = f"{name}.Icon.Row.TLabel"
-            style.configure(icon_style, foreground=c[color])
-            style.map(icon_style, foreground=[("active", c[color])])
+
+        # Icons: the style each belongs to, its size, and its colour at rest and pointed at.
+        for part, name, size, color, over in (
+                ("arrow", "Arrow.Heading.TLabel", 20, "muted", None),
+                ("search", "Search.Hint.TLabel", 18, "muted", None),
+                ("folder", "Folder.Box.TLabel", 20, "muted", None),
+                ("gear", "Gear.TButton", 24, "muted", "accent"),
+                ("left", "Left.Page.Gear.TButton", 18, "muted", "accent"),
+                ("right", "Right.Page.Gear.TButton", 18, "muted", "accent"),
+                ("save", "Save.Icon.Row.TLabel", 20, "muted", "accent"),
+                ("waiting", "Waiting.Icon.Row.TLabel", 20, "muted", "accent"),
+                ("done", "Done.Icon.Row.TLabel", 20, "accent", None),
+                ("error", "Error.Icon.Row.TLabel", 20, "error", None)):
+            def draw(color):
+                return self.image(icon(part, 2 * px(size / 2), c[color]))
+
+            states = over and [("disabled", draw("off")), ("active", draw(over)),
+                               ("focus", draw(over))] or []
+            style.element_create(f"{part}.icon", "image", draw(color), *states)
+            style.layout(name, [("Label.border", {"sticky": "nswe", "children": [
+                ("Label.padding", {"sticky": "nswe", "children": [
+                    (f"{part}.icon", {"sticky": ""})]})]})])
         thin, thick = max(1, px(1)), max(2, px(2))
 
         def element(name, border, default, *states):
@@ -1352,18 +1438,21 @@ class App:
         # The Edit screen's play button and tick box.
         size, ring = px(36), max(1, px(2))
 
-        def circle(fill, line):
-            return self.image(rounded(size, size, size / 2, c[fill], c[line], ring, c["card"]))
+        def circle(fill, line=None, stronger=0):
+            color = blend(c["text"], c[fill], stronger)
+            return self.image(rounded(size, size, size / 2, color, c[line] if line else color,
+                                      ring, c["card"]))
 
-        resting = circle("fill", "fill")
-        style.element_create("Play.shape", "image", resting, ("disabled", resting),
-                             ("pressed", circle("fill_press", "fill_press")),
-                             ("focus", circle("fill", "accent")),
-                             ("active", circle("fill_hover", "fill_hover")))
+        style.element_create("Play.shape", "image", circle("accent"), ("disabled", circle("fill")),
+                             ("pressed", circle("accent", stronger=.3)),
+                             ("focus", circle("accent", "ink_ring")),
+                             ("active", circle("accent", stronger=.15)))
+        # It's "selected" while playing.
+        play, stop, off = (self.image(play_icon(2 * px(9), c[color], shape)) for color, shape in (
+            ("card", False), ("card", True), ("off", False)))
+        style.element_create("Play.icon", "image", play, ("disabled", off), ("selected", stop))
         style.layout("Play.TButton", [("Play.shape", {"sticky": "nswe",
-                     "children": [("Button.label", {"sticky": ""})]})])
-        style.configure("Play.TButton", foreground=c["text"], anchor="center", width=0)
-        style.map("Play.TButton", foreground=[("disabled", c["off"])])
+                     "children": [("Play.icon", {"sticky": ""})]})])
 
         size = px(18)
 
@@ -1374,9 +1463,10 @@ class App:
                 color = mix(rgb(c[fill]), rgb(c[line]), cover(edge + px(1)))
                 color = mix(color, rgb(c["card"]), cover(edge))
                 if mark:
-                    distance = min(stroke_distance(x / size - .5, y / size - .5, line)
+                    room = size * .62
+                    distance = min(stroke_distance((x - size / 2) / room, (y - size / 2) / room, line)
                                    for line in CHECK)
-                    color = mix(rgb(c["card"]), color, cover(distance * size - px(1)))
+                    color = mix(rgb(c["card"]), color, cover(distance * room - px(1)))
                 return tuple(round(channel) for channel in color) + (255,)
             return self.image(png(size, size, pixel))
 
@@ -1403,10 +1493,10 @@ class App:
         ttk.Label(header, style="Heading.TLabel", image=self.image(
             app_icon(px(44)))).grid(padx=(0, px(12)))
         for i, (text, style) in enumerate((("YouTube", "Heading.TLabel"),
-                                           ("\u2192", "Arrow.Heading.TLabel"),
+                                           ("", "Arrow.Heading.TLabel"),
                                            ("MP3", "Accent.Heading.TLabel"))):
             ttk.Label(header, text=text, style=style).grid(row=0, column=i + 1, padx=(0, px(6)))
-        ttk.Button(header, text=GEAR_ICON, style="Gear.TButton", cursor="hand2",
+        ttk.Button(header, style="Gear.TButton", cursor="hand2",
                    command=self.toggle_settings).grid(row=0, column=4, sticky="e")
 
         box = ttk.Frame(page, style="Card.TFrame", padding=(
@@ -1428,7 +1518,7 @@ class App:
         self.entry.bind("<Return>", lambda _e: self.start())
         self.hint = ttk.Label(self.entry, text="Search YouTube or paste a link", style="Hint.TLabel",
                               cursor="xterm")
-        icon = ttk.Label(self.entry, text=SEARCH_ICON, style="Hint.TLabel", font=self.icons)
+        icon = ttk.Label(self.entry, style="Search.Hint.TLabel")
         icon.place(x=px(13) + glow, rely=.5, anchor="w")
         for widget in (self.hint, icon):
             widget.bind("<Button-1>", lambda _e: self.entry.focus())
@@ -1468,8 +1558,8 @@ class App:
         area.columnconfigure(0, weight=1)
         area.rowconfigure((0, 4), weight=1)  # centres the text
         self.status = tk.StringVar()
-        ttk.Label(area, textvariable=self.status, style="Title.Panel.TLabel",
-                  ).grid(row=1, column=0, columnspan=2, sticky="w")
+        self.status_label = ttk.Label(area, textvariable=self.status, style="Title.Panel.TLabel")
+        self.status_label.grid(row=1, column=0, columnspan=2, sticky="w")
         self.detail = ttk.Label(area, style="Panel.TLabel")
         self.detail.grid(row=2, column=0, sticky="w")
         self.percent = ttk.Label(area, style="Panel.TLabel")
@@ -1509,7 +1599,7 @@ class App:
 
     def settings_changed(self):
         folder, kind = self.folder.get(), self.format.get()
-        self.folder_label.config(text=self.shorten(folder, self.px(355), middle=True))
+        self.set_text(self.folder_label, folder, self.px(355), middle=True)
         name = self.shorten(os.path.basename(folder) or folder, self.px(300))
         self.summary.config(text=f"Saving {kind} files to {name}")
         if kind == "MP3":
@@ -1553,7 +1643,7 @@ class App:
         holder.grid(row=0, column=0, sticky="nsew")
         holder.rowconfigure(0, weight=1)
         holder.columnconfigure(1, weight=1)
-        ttk.Label(holder, text=FOLDER_ICON, style="Icon.Box.TLabel").grid(padx=(0, px(10)))
+        ttk.Label(holder, style="Folder.Box.TLabel").grid(padx=(0, px(10)))
         self.folder_label = ttk.Label(holder, style="Box.TLabel")
         self.folder_label.grid(row=0, column=1, sticky="w")
         ttk.Label(holder, text="Change", style="Link.Box.TLabel").grid(row=0, column=2)
@@ -1581,17 +1671,21 @@ class App:
 
     def build_results(self):
         px, found = self.px, self.found
-        self.result_heading = ttk.Label(found, style="Strong.TLabel")
-        self.result_heading.grid(row=0, column=0, sticky="w", pady=(0, px(6)))
+        row = ttk.Frame(found)
+        row.grid(row=0, column=0, sticky="w", pady=(0, px(6)))
+        self.result_heading = ttk.Label(row, style="Strong.TLabel")
+        self.result_heading.grid()
+        self.result_link = ttk.Button(row, text="Show in folder", style="Link.TButton",
+                                      cursor="hand2", command=lambda: self.show_file())
         self.add_button = ttk.Button(found, text="Add all", style="Small.TButton",
                                      command=self.add_all)
         self.add_button.grid(row=0, column=1, pady=(0, px(6)))
         self.add_button.grid_remove()
-        ttk.Button(found, text=LEFT_ICON, style="Page.Gear.TButton", cursor="hand2",
+        ttk.Button(found, style="Left.Page.Gear.TButton", cursor="hand2",
                    command=self.back).grid(row=0, column=2, padx=(px(8), 0), pady=(0, px(6)))
         self.page_label = ttk.Label(found, style="Note.TLabel", anchor="center")
         self.page_label.grid(row=0, column=3, pady=(0, px(6)))
-        self.next_button = ttk.Button(found, text=RIGHT_ICON, style="Page.Gear.TButton",
+        self.next_button = ttk.Button(found, style="Right.Page.Gear.TButton",
                                       cursor="hand2", command=lambda: self.show_page(self.page + 1))
         self.next_button.grid(row=0, column=4, pady=(0, px(6)))
         self.cover_size = px(80), px(45)
@@ -1618,7 +1712,7 @@ class App:
             row.detail = ttk.Label(row, style="Row.TLabel")
             row.detail.grid(row=2, column=1, sticky="w")
             row.retry = ttk.Label(row, text=" · Click to try again", style="Row.TLabel")
-            row.icon = ttk.Label(row, style="Icon.Row.TLabel")
+            row.icon = ttk.Label(row, style="Row.TLabel")
             row.icon.grid(row=0, column=3, rowspan=4, padx=(px(12), 0))
             row.edit = ttk.Label(row, text="Edit", style="Edit.Row.TLabel", padding=(px(10), px(14)))
             row.parts = (row, row.cover, row.title, row.detail, row.retry, row.icon, row.edit)
@@ -1713,6 +1807,53 @@ class App:
             if measure(short) <= width:
                 return short
         return "\u2026"
+
+    def set_hint(self, label, text, shown):
+        """Show the full text when the mouse rests on a label it didn't fit in."""
+        new = not hasattr(label, "hint")
+        label.hint = text if shown != text and "\u2026" in shown else ""
+        if new:
+            label.bind("<Enter>", lambda _e: self.wait_hint(label), add="+")
+            for event in ("<Leave>", "<ButtonPress>", "<Unmap>"):
+                label.bind(event, lambda _e: self.hide_hint(), add="+")
+        elif label is self.hint_label:
+            self.hide_hint()
+
+    def wait_hint(self, label):
+        self.hide_hint()
+        if label.hint:
+            self.motions["hint"] = self.root.after(500, self.show_hint, label)
+
+    def show_hint(self, label):
+        c, px = self.c, self.px
+        self.motions.pop("hint")
+        self.hint_label = label
+        self.hint_box = box = tk.Toplevel(self.root, bg=c["off"])
+        box.withdraw()
+        if MAC:
+            box.tk.call("::tk::unsupported::MacWindowStyle", "style", box, "help", "noActivates")
+        box.overrideredirect(True)
+        tk.Label(box, text=label.hint, bg=c["card"], fg=c["text"], font=self.body, justify="left",
+                 wraplength=px(400), padx=px(8), pady=px(5)).pack(padx=1, pady=1)
+        box.update_idletasks()
+        x, y = label.winfo_rootx() - px(8), label.winfo_rooty() + label.winfo_height() + px(4)
+        if y + box.winfo_reqheight() > self.root.winfo_screenheight():
+            y = label.winfo_rooty() - box.winfo_reqheight() - px(4)
+        box.geometry(f"+{x}+{y}")
+        box.deiconify()
+
+    def hide_hint(self):
+        timer = self.motions.pop("hint", None)
+        if timer:
+            self.root.after_cancel(timer)
+        if self.hint_box:
+            self.hint_box.destroy()
+        self.hint_box = self.hint_label = None
+
+    def set_text(self, label, text, width, font=None, middle=False):
+        shown = self.shorten(text, width, middle, font)
+        label.config(text=shown)
+        self.set_hint(label, text, shown)
 
     def wrap(self, text, width, font):
         """Fit text on two lines, ending in an ellipsis if it is too long."""
@@ -1812,7 +1953,7 @@ class App:
         if self.view is self.options:
             self.view = None
             self.show(self.before)
-            (self.edit_done if self.view is self.editor else self.entry).focus()
+            (self.wave if self.view is self.editor else self.entry).focus_set()
         else:
             if self.view is self.editor:
                 self.stop_preview()
@@ -1934,24 +2075,23 @@ class App:
             key = video["id"]
             saved = self.saved_file(key)
             state = ("waiting" if key in waiting
-                     else "error" if key in self.failed else "done" if saved else "")
-            style = {"done": "Done.Icon", "error": "Error.Icon"}.get(state, "Icon")
-            row.icon.config(text=ROW_ICONS[state], style=f"{style}.Row.TLabel",
-                            image=self.ring if key == working
-                            else self.tick if key == self.ticked else "")
+                     else "error" if key in self.failed else "done" if saved else "save")
+            moving = self.ring if key == working else self.tick if key == self.ticked else ""
+            row.icon.config(image=moving, style="Row.TLabel" if moving
+                            else f"{state.title()}.Icon.Row.TLabel")
             width = self.px(326)
             row.retry.grid_remove()
             if key == working:
                 self.song_row = row
                 row.edit.grid_remove()
-                row.title.config(text=self.shorten(video["title"], width, font=self.strong))
+                self.set_text(row.title, video["title"], width, self.strong)
                 continue
             if state == "done":
                 row.edit.grid(row=0, column=2, rowspan=4)
                 width -= row.edit.winfo_reqwidth()
             else:
                 row.edit.grid_remove()
-            row.title.config(text=self.shorten(video["title"], width, font=self.strong))
+            self.set_text(row.title, video["title"], width, self.strong)
             if state == "error":
                 why = re.split(r"\. |\.$|, so | and try ", self.failed[key])[0]
                 why = self.shorten(why, width - row.retry.winfo_reqwidth())
@@ -1982,6 +2122,11 @@ class App:
             elif percent:
                 text += f", {percent}"
         self.result_heading.config(text=self.reminder[0] or text)
+        if (self.batch_summary and self.batch_saved and not self.active and not self.reminder[0]
+                and (self.strong.measure(text) < self.px(160) or not self.add_button.winfo_manager())):
+            self.result_link.grid(row=0, column=1, padx=(self.px(12), 0))
+        else:
+            self.result_link.grid_remove()
 
     # Progress
 
@@ -2048,6 +2193,7 @@ class App:
             self.edit_button.grid_remove()
         self.status.set(self.wrap(title, width, self.strong) if kind == "done" else
                         self.shorten(title, width, font=self.strong))
+        self.set_hint(self.status_label, title, self.status.get())
         if not (busy or kind == "done"):
             self.show_button.grid_remove()
         if bar == "percent":
@@ -2096,37 +2242,41 @@ class App:
         self.edit_done = ttk.Button(box, text="Done", style="Small.TButton", command=self.done_edit)
         self.edit_done.grid(row=0, column=1, sticky="e")
         tile = ttk.Frame(box, style="Tile.TFrame", padding=px(8))
-        tile.grid(row=2, columnspan=2, sticky="ew", pady=(px(14), px(8)))
+        tile.grid(row=2, columnspan=2, sticky="ew", pady=(px(14), px(10)))
         self.wave = tk.Canvas(tile, width=px(464), height=px(80), bg=c["fill"], bd=0,
-                              highlightthickness=0, takefocus=True, cursor="hand2")
+                              highlightthickness=0, takefocus=True)
         self.wave.grid()
         for event in ("<Configure>", "<FocusIn>", "<FocusOut>"):
             self.wave.bind(event, lambda _e: self.draw_wave())
+        self.root.bind("<Tab>", lambda _e: setattr(self, "wave_keys", True))
         for event in ("<Button-1>", "<B1-Motion>"):
             self.wave.bind(event, self.drag_wave)
+        self.wave.bind("<ButtonRelease-1>", self.release_wave)
+        for event in ("<Motion>", "<Leave>"):
+            self.wave.bind(event, self.point_wave)
         self.wave.bind("<Left>", lambda _e: self.nudge_wave(-1))
         self.wave.bind("<Right>", lambda _e: self.nudge_wave(1))
         row = ttk.Frame(box)
         row.grid(row=3, columnspan=2, sticky="ew")
-        self.edit_play = ttk.Button(row, text="▶", style="Play.TButton", command=self.toggle_play)
+        self.edit_play = ttk.Button(row, style="Play.TButton", command=self.toggle_play)
         self.edit_play.grid(row=0, column=0)
         self.edit_range = ttk.Label(row, style="Note.TLabel")
-        self.edit_range.grid(row=0, column=1, padx=px(8))
+        self.edit_range.grid(row=0, column=1, padx=px(10))
         ttk.Label(box, text="Length", style="Strong.TLabel").grid(
-            row=4, column=0, sticky="w", pady=(px(12), 0))
+            row=4, column=0, sticky="w", pady=(px(14), 0))
         self.edit_length = tk.StringVar()
         row = self.segments(box, 5, self.edit_length, LENGTHS)
-        row.grid(columnspan=2, pady=(px(6), px(8)))
+        row.grid(columnspan=2, pady=(px(6), px(10)))
         self.edit_lengths = row.winfo_children()
         self.edit_length.trace_add("write", lambda *_a: self.change_length())
         self.edit_snap = tk.BooleanVar()
         self.edit_check = ttk.Checkbutton(box, text="Start and end on a beat", style="Beat.TCheckbutton",
                                          variable=self.edit_snap, command=self.snap_changed)
-        self.edit_check.grid(row=6, columnspan=2, sticky="w", pady=(0, px(10)))
+        self.edit_check.grid(row=6, columnspan=2, sticky="w", pady=(0, px(14)))
         self.edit_save = ttk.Button(box, style="Primary.TButton", command=lambda: self.export_edit("save"))
         self.edit_save.grid(row=7, columnspan=2, sticky="ew")
         row = ttk.Frame(box)
-        row.grid(row=8, columnspan=2, sticky="ew", pady=px(8))
+        row.grid(row=8, columnspan=2, sticky="ew", pady=(px(8), 0))
         self.edit_exports = []
         for i, (label, kind) in enumerate((("Open in Reaper", "reaper"), ("Send to Resolve", "resolve"))):
             row.columnconfigure(i, weight=1, uniform="export")
@@ -2134,10 +2284,22 @@ class App:
                                 command=lambda kind=kind: self.export_edit(kind))
             button.grid(row=0, column=i, sticky="ew", padx=(0, px(4)) if not i else (px(4), 0))
             self.edit_exports.append(button)
-        box.rowconfigure(9, minsize=self.body.metrics("linespace"))
-        self.edit_result = ttk.Label(box, style="Note.TLabel")
-        self.edit_result.grid(row=9, columnspan=2, sticky="w")
+        # Makes room for messages at the first one, then keeps it so the window doesn't jump.
+        row = self.edit_note = ttk.Frame(box)
+        row.grid(row=9, columnspan=2, sticky="ew", pady=(px(12), 0))
+        row.columnconfigure(0, weight=1)
+        self.edit_result = ttk.Label(row, style="Note.TLabel")
+        self.edit_result.grid(sticky="w")
+        self.edit_link = ttk.Button(row, text="Show in folder", style="Link.TButton", cursor="hand2",
+                                    command=lambda: self.show_file(self.edit_saved))
         self.play_lock = threading.Lock()
+        # As in other editors, Space always plays. Enter presses the chosen button instead.
+        for widget in (self.wave, self.edit_play, self.edit_done, *self.edit_lengths, self.edit_check,
+                       self.edit_save, *self.edit_exports, self.edit_link):
+            for event in ("<KeyPress-space>", "<KeyRelease-space>"):
+                widget.bind(event, self.press_space)
+            if widget is not self.wave:
+                widget.bind("<Return>", lambda _e, widget=widget: widget.invoke())
         self.edit_length.set("30 sec")
         box.grid_remove()
 
@@ -2175,7 +2337,7 @@ class App:
             self.build_editor()
         self.edit_before = self.before if self.view is self.options else self.view
         self.edit_duration, self.edit_rate = duration, rate
-        self.edit_peaks, self.edit_beats, self.edit_starts = [], [], {}
+        self.edit_peaks, self.edit_beats, self.edit_start = [], [], 0.
         self.edit_tempo, self.edit_key, self.edit_tuning = 0, "", None
         self.edit_selection, self.edit_drag = (0., duration), None
         self.edit_cache, self.edit_busy = {}, False
@@ -2184,26 +2346,37 @@ class App:
         self.edit_snap.set(True)
         self.edit_check.config(text="Start and end on a beat")
         width = self.px(468) - self.edit_done.winfo_reqwidth()
-        self.edit_title.config(text=self.shorten(self.edit_source.stem, width, font=self.action))
+        self.set_text(self.edit_title, self.edit_source.stem, width, self.action)
         self.edit_summary.config(text="Listening to the song…")
         self.edit_message("")
+        self.edit_note.grid_remove()
         self.update_editor()
         self.show(self.editor)
         if self.view is self.editor:
-            self.edit_done.focus()
+            self.wave_keys = False
+            self.wave.focus_set()
 
     def done_edit(self):
         self.stop_preview()
         self.stop_processes(self.edit_stop)
         self.edit_stop = None
         self.edit_ready = False
-        self.edit_peaks, self.edit_beats, self.edit_starts, self.edit_cache = [], [], {}, {}
+        self.edit_peaks, self.edit_beats, self.edit_cache = [], [], {}
         self.show(self.edit_before)
         self.entry.focus()
 
-    def edit_message(self, text, style="Note.TLabel"):
-        self.edit_result.config(text=self.shorten(text, self.px(480), middle=text.startswith("Saved ")),
-                                style=style)
+    def edit_message(self, text, style="Note.TLabel", saved=None):
+        """saved is the clip that a "Show in folder" link should open."""
+        width, self.edit_saved = self.px(480), saved
+        if text:
+            self.edit_note.grid()
+        if saved:
+            self.edit_link.grid(row=0, column=1)
+            width -= self.edit_link.winfo_reqwidth() + self.px(12)
+        else:
+            self.edit_link.grid_remove()
+        self.edit_result.config(style=style)
+        self.set_text(self.edit_result, text, width, middle=text.startswith("Saved "))
 
     def edit_event(self, stop, kind, value):
         if stop is not self.edit_stop or stop.is_set():
@@ -2229,7 +2402,7 @@ class App:
                 self.cannot_edit(value)
         elif kind == "analysis":
             (self.edit_duration, self.edit_peaks, self.edit_beats, self.edit_tempo,
-             self.edit_key, self.edit_tuning, self.edit_starts) = value
+             self.edit_key, self.edit_tuning, self.edit_start) = value
             bits = [clock(self.edit_duration)]
             if self.edit_tempo:
                 bits.append(f"about {round(self.edit_tempo)} beats a minute")
@@ -2247,14 +2420,17 @@ class App:
                 self.edit_length.set("Full song")
             self.edit_ready = True
             self.wave_rise = 0
-            self.change_length(initial=True)
+            self.change_length()
             self.animate("wave", .35, self.raise_wave)
         elif kind == "export":
-            selection, saved, message, good = value
+            selection, saved, message, good, kind = value
             if saved:
                 self.edit_cache[selection] = saved
             self.edit_busy = False
-            self.edit_message(message, "Accent.Note.TLabel" if good else "Error.Note.TLabel")
+            self.edit_message(message, "Note.TLabel" if good else "Error.Note.TLabel",
+                              saved if good else None)
+            if kind == "save" and good and self.finish.get() != CHOICES["Finish"][0]:
+                self.show_file(saved)
             self.update_editor()
         elif kind in ("playing", "played"):
             request, data = value
@@ -2267,22 +2443,16 @@ class App:
                     if data:
                         self.edit_message(data, "Error.Note.TLabel")
 
-    def full_edit(self):
-        length = LENGTHS[self.edit_length.get()]
+    def any_length(self):
+        """Whether the part can be any length: the full song, or one trimmed by hand."""
+        length = LENGTHS.get(self.edit_length.get(), 0)
         return not length or length >= self.edit_duration
 
-    def change_length(self, initial=False):
-        if not self.edit_ready:
-            return
-        if self.full_edit():
-            selection = 0., self.edit_duration
-        else:
-            length = LENGTHS[self.edit_length.get()]
-            start, end = self.edit_selection
-            if initial or (start, end) == (0., self.edit_duration):
-                start = self.edit_starts.get(length, 0.)
-            selection = self.fixed_selection(start)
-        self.select_edit(selection)
+    def change_length(self):
+        # It's empty after trimming by hand, which keeps the part as it is.
+        if self.edit_ready and self.edit_length.get():
+            self.select_edit((0., self.edit_duration) if self.any_length()
+                             else self.fixed_selection(self.edit_start))
 
     def fixed_selection(self, start):
         length = LENGTHS[self.edit_length.get()]
@@ -2300,8 +2470,8 @@ class App:
 
     def snap_changed(self):
         a, b = self.edit_selection
-        if not self.full_edit():
-            self.select_edit(self.fixed_selection(a))
+        if not self.any_length():
+            self.select_edit(self.fixed_selection(self.edit_start))
         elif self.edit_snap.get() and (a, b) != (0., self.edit_duration):
             self.select_edit(self.trim_selection(a, b, "snap"))
 
@@ -2335,6 +2505,12 @@ class App:
         a = max(0., min(a, duration - length))
         return a, min(duration, a + length)
 
+    def move_edit(self, selection):
+        """Take the part chosen by hand. Other lengths will start there too."""
+        if selection != self.edit_selection:
+            self.edit_start = selection[0]
+            self.select_edit(selection)
+
     def select_edit(self, selection):
         if selection != self.edit_selection:
             self.stop_preview()
@@ -2350,16 +2526,39 @@ class App:
             button.state(["!disabled" if ready else "disabled"])
         for button in (self.edit_save, *self.edit_exports):
             button.state(["!disabled" if ready and not self.edit_busy else "disabled"])
-        self.edit_save.config(text="Save song" if self.full_edit() else "Save clip")
-        a, b = self.edit_selection
-        times = [f"0:{t:05.2f}" if self.edit_duration < 1. else clock(t) for t in (a, b)]
-        tip = "drag the ends to trim it" if self.full_edit() else "drag the blue part to move it"
-        self.edit_range.config(text=" to ".join(times) + (f" · {tip}" if ready else ""))
+        whole = self.edit_selection == (0., self.edit_duration)
+        self.edit_save.config(text="Save song" if whole else "Save clip")
+        self.show_range()
         self.draw_wave()
 
+    def show_range(self, at=None):
+        """The part's times, or how far it has played."""
+        def show(t):
+            return f"0:{t:05.2f}" if self.edit_duration < 1. else clock(t)
+
+        a, b = self.edit_selection
+        if at is not None:
+            text = f"{show(at)} of {show(b)}"
+        else:
+            tip = ("drag the ends to trim it" if (a, b) == (0., self.edit_duration)
+                   else f"{clock(b - a)} long" if self.any_length()
+                   else "drag to move, or trim the ends")
+            text = f"{show(a)} to {show(b)}" + (f" · {tip}" if self.edit_ready else "")
+        if text != self.edit_range["text"]:
+            self.edit_range.config(text=text)
+
     def wave_limits(self):
-        pad = self.px(6)
-        return pad, max(1, self.wave.winfo_width() - 2 * pad)
+        """Where the waveform starts and how wide it is: a whole number of even bars."""
+        room, step = self.wave.winfo_width(), self.px(5)
+        width = max(1, (room - 2 * self.px(12)) // step) * step
+        return (room - width) // 2, width
+
+    def wave_part(self, draw, *shape, **options):
+        """A small picture for the waveform, drawn once and then kept."""
+        key = draw, shape, *options.items()
+        if key not in self.wave_parts:
+            self.wave_parts[key] = tk.PhotoImage(master=self.root, data=draw(*shape, **options))
+        return self.wave_parts[key]
 
     def draw_wave(self):
         wave, c, px = self.wave, self.c, self.px
@@ -2368,26 +2567,68 @@ class App:
             return
         x, width = self.wave_limits()
         height = wave.winfo_height()
-        start, end = (x + width * t / self.edit_duration for t in self.edit_selection)
+        start, end = (round(x + width * t / self.edit_duration) for t in self.edit_selection)
+        inner = outer = (0, 0)  # what the highlight's inside and outside cover
         if self.edit_ready:
-            wave.create_rectangle(start, px(5), end, height - px(5), fill=c["glow"], outline="")
-            for i, peak in enumerate(self.edit_peaks):
-                mid = x + (i + .5) * width / len(self.edit_peaks)
-                half = max(px(1), peak * self.wave_rise * (height / 2 - px(8)))
-                wave.create_line(mid, height / 2 - half, mid, height / 2 + half, capstyle="round",
-                                 fill=c["accent"] if start <= mid <= end else c["off"],
-                                 width=max(1, px(2)))
-            for at in (start, end):
-                wave.create_line(at, px(7), at, height - px(7), fill=c["accent"], width=px(1))
-        if wave.focus_get() is wave:
-            wave.create_rectangle(1, 1, wave.winfo_width() - 2, height - 2,
-                                  outline=c["accent"], width=max(1, px(2)))
-        self.play_line = wave.create_line(0, px(5), 0, height - px(5), fill=c["text"], state="hidden")
+            edge = c["text" if self.wave_keys and wave.focus_get() is wave else "accent"]
+            line = max(1, px(2))
+            size = px(10)
+            left, right = start - size, end
+            inner, outer = (start + px(1), end - px(1)), (left, right + size)
+            wave.create_rectangle(start, 0, end, height, fill=c["glow"], width=0)
+            for part, at in ("start", left), ("end", right):
+                color = blend(c["text"], edge, .25) if part == self.wave_over else edge
+                wave.create_image(at, 0, anchor="nw", image=self.wave_part(
+                    trim_handle, size, height, px(5), color, c["card"], line, c["fill"],
+                    right=part == "end"))
+            for y in (0, height - line):
+                wave.create_rectangle(start, y, end, y + line, fill=edge, width=0)
+        step = px(5)
+        count = width // step
+        peaks = self.edit_peaks or [0]
+        bars = []
+        for i in range(count):
+            a = i * len(peaks) // count
+            part = peaks[a:max(a + 1, (i + 1) * len(peaks) // count)]
+            bars.append(sum(part) / len(part))
+        top, thick = max(bars) or 1, round(step * .6)
+        for i, bar in enumerate(bars):
+            left = x + i * step + (step - thick) // 2
+            inside = inner[0] <= left and left + thick <= inner[1]
+            if not inside and left + thick >= outer[0] and left <= outer[1]:
+                continue  # it would touch the highlight's edge
+            half = max(thick / 2, bar / top * self.wave_rise * (height / 2 - px(9)))
+            color = c["accent" if inside else "off"]
+            wave.create_image(left, height // 2 - round(half), anchor="nw",
+                              image=self.wave_part(rounded, thick, 2 * round(half), thick / 2,
+                                                   color, color, 0, c["glow" if inside else "fill"]))
+        self.play_line = wave.create_line(0, 0, 0, 0, fill=c["text"], width=max(1, px(2)),
+                                          capstyle="round", state="hidden")
         self.move_play_line()
 
     def raise_wave(self, at):
         self.wave_rise = ease(at)
         self.draw_wave()
+
+    def wave_at(self, at):
+        """What dragging from here would do: trim the start or end, or move the part."""
+        x, width = self.wave_limits()
+        start, end = (x + width * t / self.edit_duration for t in self.edit_selection)
+        reach, inside = self.px(13), min(self.px(3), (end - start) / 4)
+        if start - reach <= at <= start + inside:
+            return "start"
+        if end - inside <= at <= end + reach:
+            return "end"
+        return "move" if self.edit_selection != (0., self.edit_duration) else ""
+
+    def point_wave(self, event):
+        leaving = event.type == tk.EventType.Leave
+        part = self.edit_ready and not leaving and self.wave_at(event.x)
+        over = part if part in ("start", "end") else ""
+        self.wave.config(cursor="sb_h_double_arrow" if over else "hand2" if self.edit_ready else "")
+        if over != self.wave_over and not (leaving and self.edit_drag):
+            self.wave_over = over
+            self.draw_wave()
 
     def drag_wave(self, event):
         if not self.edit_ready:
@@ -2395,42 +2636,55 @@ class App:
         x, width = self.wave_limits()
         at = (event.x - x) / width * self.edit_duration
         if event.type == tk.EventType.ButtonPress:
-            self.wave.focus()
+            self.wave_keys = False
+            self.wave.focus_set()  # a canvas has its own, different focus()
             a, b = self.edit_selection
-            near = self.px(9) / width * self.edit_duration
-            part = "move"
-            if self.full_edit() and min(abs(a - at), abs(b - at)) <= near:
-                part = "start" if abs(a - at) <= abs(b - at) else "end"
-            self.edit_drag = part, at, a, b
+            part = self.wave_at(event.x)
+            self.edit_drag, self.edit_click = (part, at, a, b), event.x
+            self.point_wave(event)
             if part != "move" or a <= at <= b:
                 return
-            self.edit_drag = part, at, at - (b - a) / 2, at + (b - a) / 2
+            self.edit_drag, self.edit_click = (part, at, at - (b - a) / 2, at + (b - a) / 2), None
         if not self.edit_drag:
             return
+        if self.edit_click is not None:
+            if abs(event.x - self.edit_click) < self.px(3):
+                return  # still a click
+            self.edit_click = None
         part, anchor, a, b = self.edit_drag
         delta = at - anchor
-        if not self.full_edit():
-            self.select_edit(self.fixed_selection(a + delta))
-        elif part == "start":
-            self.select_edit(self.trim_selection(a + delta, b, part))
-        elif part == "end":
-            self.select_edit(self.trim_selection(a, b + delta, part))
-        elif (a, b) != (0., self.edit_duration):
-            self.move_full_selection(a, b, a + delta)
+        if part == "move":
+            self.move_part(a, b, a + delta)
+        elif part:
+            trimmed = self.trim_selection(*((a + delta, b) if part == "start" else (a, b + delta)), part)
+            if trimmed != self.edit_selection:
+                self.edit_length.set("Full song" if trimmed == (0., self.edit_duration) else "")
+                self.move_edit(trimmed)
 
-    def move_full_selection(self, a, b, start):
+    def release_wave(self, event):
+        drag, self.edit_drag = self.edit_drag, None
+        if drag and self.edit_click is not None and drag[0] in ("move", ""):
+            self.stop_preview()
+            self.play_from(max(drag[1], self.edit_selection[0]))
+        self.point_wave(event)
+
+    def move_part(self, a, b, start):
+        if not self.any_length():
+            self.move_edit(self.fixed_selection(start))
+            return
         beats = self.edit_beats if self.edit_snap.get() else []
         if beats and a in beats and b in beats:
             count = nearest_beat(beats, b) - nearest_beat(beats, a)
             i = nearest_beat(beats, start, hi=len(beats) - count)
             if beats[i + count] - beats[i] >= 1.:
-                self.select_edit((beats[i], beats[i + count]))
+                self.move_edit((beats[i], beats[i + count]))
         else:
-            self.select_edit(self.trim_selection(start, start + b - a, "move"))
+            self.move_edit(self.trim_selection(start, start + b - a, "move"))
 
     def nudge_wave(self, direction):
         if not self.edit_ready or self.edit_selection == (0., self.edit_duration):
             return "break"
+        self.wave_keys = True
         a, b = self.edit_selection
         beats = self.edit_beats if self.edit_snap.get() else []
         step = 60 / self.edit_tempo if self.edit_tempo else 1.
@@ -2438,10 +2692,7 @@ class App:
             i = nearest_beat(beats, a)
             step = abs(beats[min(len(beats) - 1, max(0, i + direction))] - a)
         start = a + direction * step
-        if self.full_edit():
-            self.move_full_selection(a, b, start)
-        else:
-            self.select_edit(self.fixed_selection(start))
+        self.move_part(a, b, start)
         return "break"
 
     def edit_samples(self, selection):
@@ -2460,7 +2711,7 @@ class App:
         # Include the end beat in the tempo calculation. Resolve discards that marker.
         beats = [beat - start for beat in self.edit_beats if start <= beat <= end]
         tempo = beat_speed(beats)
-        label = "trimmed" if self.full_edit() else self.edit_length.get() + " clip"
+        label = "trimmed" if self.any_length() else self.edit_length.get() + " clip"
         self.edit_busy = True
         self.edit_message("Saving…" if kind == "save" else "Getting the song ready…")
         self.update_editor()
@@ -2529,18 +2780,28 @@ class App:
                         "resolve": "Couldn’t add the song to Resolve."}
             message = edit_error(exc, path, fallback[kind])
         samples = tuple(round(t * rate) for t in selection)
-        self.events.put(("edit", (stop, "export", (samples, saved, message, good))))
+        self.events.put(("edit", (stop, "export", (samples, saved, message, good, kind))))
 
     def toggle_play(self):
         if self.edit_play_stop:
             self.stop_preview()
             return
-        if not self.edit_ready:
-            return
+        if self.edit_ready:
+            self.play_from(self.edit_selection[0])
+
+    def press_space(self, event):
+        pressed = event.type == tk.EventType.KeyPress
+        if pressed and not self.space_down:  # holding it down repeats the key
+            self.toggle_play()
+        self.space_down = pressed
+        return "break"
+
+    def play_from(self, start):
+        end = self.edit_selection[1]
+        self.edit_play_at = start = max(0., min(start, end - .2))
         self.edit_play_stop = play = threading.Event()
-        self.edit_play.config(text="■")
-        self.work(self.play_edit, self.edit_stop, play, self.edit_source, self.edit_selection,
-                  self.edit_rate)
+        self.edit_play.state(["selected"])
+        self.work(self.play_edit, self.edit_stop, play, self.edit_source, (start, end), self.edit_rate)
 
     def play_edit(self, stop, play, path, selection, rate):
         def emit(kind, value):
@@ -2579,8 +2840,9 @@ class App:
             self.stop_processes(self.edit_play_stop)
             self.edit_play_stop = None
             self.edit_play_started = None
-            self.edit_play.config(text="▶")
+            self.edit_play.state(["!selected"])
             self.wave.itemconfigure(self.play_line, state="hidden")
+            self.show_range()
         if self.edit_play_timer:
             self.root.after_cancel(self.edit_play_timer)
             self.edit_play_timer = None
@@ -2588,11 +2850,11 @@ class App:
     def move_play_line(self):
         if self.edit_play_started is None:
             return
-        a, b = self.edit_selection
         x, width = self.wave_limits()
-        at = min(b, a + time.monotonic() - self.edit_play_started)
+        at = min(self.edit_selection[1], self.edit_play_at + time.monotonic() - self.edit_play_started)
+        self.show_range(at)
         x += width * at / self.edit_duration
-        self.wave.coords(self.play_line, x, self.px(5), x, self.wave.winfo_height() - self.px(5))
+        self.wave.coords(self.play_line, x, self.px(6), x, self.wave.winfo_height() - self.px(6))
         self.wave.itemconfigure(self.play_line, state="normal")
 
     def tick_preview(self):
@@ -2618,16 +2880,17 @@ class App:
         if chosen:
             self.folder.set(os.path.normpath(chosen))
 
-    def show_file(self):
-        if self.saved and os.path.exists(self.saved) and MAC:
-            subprocess.run(["open", "-R", self.saved])
-        elif self.saved and os.path.exists(self.saved):
+    def show_file(self, clip=None):
+        path = clip or self.saved
+        if path and os.path.exists(path) and MAC:
+            subprocess.run(["open", "-R", path])
+        elif path and os.path.exists(path):
             # Plain "explorer /select" doesn't highlight the song in a folder it hasn't opened before.
             shell, ole = ctypes.windll.shell32, ctypes.windll.ole32
             item = ctypes.c_void_p()
             init = ole.CoInitialize(None)
             try:
-                if shell.SHParseDisplayName(ctypes.c_wchar_p(self.saved), None,
+                if shell.SHParseDisplayName(ctypes.c_wchar_p(path), None,
                                             ctypes.byref(item), 0, None) == 0:
                     shell.SHOpenFolderAndSelectItems(item, 0, None, 0)
             finally:
@@ -2635,6 +2898,8 @@ class App:
                     ole.CoTaskMemFree(item)
                 if init >= 0:
                     ole.CoUninitialize()
+        elif clip:
+            self.edit_message("That clip has been moved or deleted", "Error.Note.TLabel")
         else:
             self.show_status("Can’t find that song", "It has been moved or deleted.", "error")
 
@@ -2781,6 +3046,7 @@ class App:
     def update_song_text(self, title, detail, bar):
         width = self.px(480 - 24 - 112 - 14 - 4 - 12) - self.show_button.winfo_reqwidth()
         self.status.set(self.shorten(title, width, font=self.strong))
+        self.set_hint(self.status_label, title, self.status.get())
         if bar == "percent":
             width -= self.body.measure("100%  ")
         self.detail.config(text=self.shorten(detail, width))
