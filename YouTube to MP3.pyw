@@ -400,7 +400,7 @@ LIGHT = {
     "ink_ring": "#6BBDFF", "text": "#0F172A", "label": "#334155", "muted": "#566479",
     "off": "#8A95A5", "fill": "#F1F2F5", "fill_hover": "#E7E9ED", "fill_press": "#DBDEE4",
     "picked": "#FFFFFF", "picked_edge": "#DFE2E7", "field": "#FFFFFF", "field_edge": "#DDDFE1",
-    "field_focus": "#4AA6F2", "glow": "#DAEFFF", "accent": "#1A69AC",
+    "field_focus": "#4AA6F2", "glow": "#DAEFFF", "accent": "#1A69AC", "playing": "#E8561E",
     "error": "#D92D20", "raised": "#FFFFFF", "raised_hover": "#F8F9FA",
     "raised_press": "#E7E9ED", "raised_edge": "#D5D9E0",
 }
@@ -410,7 +410,7 @@ DARK = {
     "ink_ring": "#1A69AC", "text": "#F5F6F8", "label": "#D0D4DB", "muted": "#9BA1AB",
     "off": "#6C727C", "fill": "#2F3033", "fill_hover": "#3A3B3F", "fill_press": "#46484F",
     "picked": "#46484F", "picked_edge": "#46484F", "field": "#2A2B30", "field_edge": "#48494D",
-    "field_focus": "#6BBDFF", "glow": "#304354", "accent": "#7CC4FF",
+    "field_focus": "#6BBDFF", "glow": "#304354", "accent": "#7CC4FF", "playing": "#FF9466",
     "error": "#FF7A70", "raised": "#46484F", "raised_hover": "#53555D",
     "raised_press": "#3A3B3F", "raised_edge": "#46484F",
 }
@@ -629,6 +629,22 @@ def trim_handle(width, height, radius, color, grip, grip_width, behind, right=Fa
         shade = mix(mix(grip, color, cover(mark - grip_width / 2)), behind,
                     cover(edge_distance(x, y, 4 * (width + height), height, radius)))
         return tuple(round(c) for c in shade) + (255,)
+
+    return png(width, height, pixel)
+
+
+def play_line(width, height, line, at, color, gap):
+    """The line that shows what's playing, with a gap round it to part it from the bars.
+
+    at is its centre. It can be between two dots, so slow movement looks smooth.
+    """
+    color, gap = rgb(color), rgb(gap)
+    half = line / 2
+
+    def pixel(px, py):
+        away = stroke_distance(px + .5, py + .5, (at, 2 * half, at, height - 2 * half)) - half
+        shade = mix(color, gap, cover(away))
+        return tuple(round(c) for c in shade) + (round(255 * cover(away - half)),)
 
     return png(width, height, pixel)
 
@@ -2608,8 +2624,7 @@ class App:
             wave.create_image(left, height // 2 - round(half), anchor="nw",
                               image=self.wave_part(rounded, thick, 2 * round(half), thick / 2,
                                                    color, color, 0, c["glow" if inside else "fill"]))
-        self.play_line = wave.create_line(0, 0, 0, 0, fill=c["text"], width=max(1, px(2)),
-                                          capstyle="round", state="hidden")
+        self.play_line = wave.create_image(0, 0, anchor="nw", state="hidden")
         self.move_play_line()
 
     def raise_wave(self, at):
@@ -2859,13 +2874,17 @@ class App:
         x, width = self.wave_limits()
         at = min(self.edit_selection[1], self.edit_play_at + time.monotonic() - self.edit_play_started)
         self.show_range(at)
-        x += width * at / self.edit_duration
-        self.wave.coords(self.play_line, x, self.px(6), x, self.wave.winfo_height() - self.px(6))
-        self.wave.itemconfigure(self.play_line, state="normal")
+        line, top = max(2, self.px(2)), self.px(4)
+        # Its place to an eighth of a dot, as whole dots and what's left over.
+        x, part = divmod(round(8 * (x + width * at / self.edit_duration)), 8)
+        self.wave.coords(self.play_line, x - 2 * line, top)
+        self.wave.itemconfigure(self.play_line, state="normal", image=self.wave_part(
+            play_line, 4 * line + 1, self.wave.winfo_height() - 2 * top, line, 2 * line + part / 8,
+            self.c["playing"], self.c["glow"]))
 
     def tick_preview(self):
         self.move_play_line()
-        self.edit_play_timer = self.root.after(33, self.tick_preview)
+        self.edit_play_timer = self.root.after(16, self.tick_preview)
 
     # Actions
 
