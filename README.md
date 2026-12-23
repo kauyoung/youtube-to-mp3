@@ -14,6 +14,7 @@ Get audio ready for your guitar videos and highlight reels. Trim a song, cut a c
 - **Paste a link**, a playlist or a list of songs, or search by name.
 - **MP3 or WAV.** MP3 for smaller files, WAV for editing.
 - **See what you already have**, so you don't save it twice.
+- **Search again** from your recent searches. Clear them whenever you like.
 
 ![Search results](docs/results.png)
 
@@ -54,7 +55,7 @@ On a Mac, error details are in `Library/Logs/YouTubeToMP3.log` inside your home 
 
 ## Privacy
 
-The app has no account, ads or tracking. Your settings and the list of saved songs stay on your computer. It connects to YouTube to search, show pictures and download.
+The app has no account, ads or tracking. Your settings, recent searches and the list of saved songs stay on your computer. It connects to YouTube to search, show pictures and download.
 
 ## Legal notice
 

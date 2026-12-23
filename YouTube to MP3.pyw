@@ -49,7 +49,7 @@ SETTINGS_KEY = r"Software\YouTubeToMP3"  # Windows
 SETTINGS_FILE = Path.home() / "Library/Application Support/YouTubeToMP3/settings.json"  # Mac
 HAVE_IT, LIST_READY = "Already saved", "List ready"
 MAX_TEXT = 2000  # a whole page pasted by mistake would freeze the box
-RESULTS, PLAYLIST_LIMIT, PER_PAGE = 15, 200, 5
+RESULTS, PLAYLIST_LIMIT, PER_PAGE, RECENT = 15, 200, 5, 5
 NOISE = re.compile(
     r"\(\s*(?:official (?:music video|video|audio|lyric video)|lyrics?|lyric video|hd|4k|visualizer)\s*\)"
     r"|\[\s*(?:official (?:music video|video|audio|lyric video)|lyrics?|lyric video|hd|4k|visualizer)\s*\]",
@@ -182,7 +182,9 @@ def load_settings():
     # Where each song was saved, by video and type, such as "jNQXAC9IVRw.wav".
     files = {name: path for name, path in found.items()
              if name.endswith((".wav", ".mp3")) and isinstance(path, str)}
-    return settings | {"Folder": folder, "Files": files}
+    recent = found.get("Recent")
+    recent = [words for words in recent.split("\n") if words] if isinstance(recent, str) else []
+    return settings | {"Folder": folder, "Files": files, "Recent": recent[:RECENT]}
 
 
 def save_setting(name, value):
@@ -1339,7 +1341,8 @@ class App:
                 lit = draw(over)
                 states += ("active", lit), ("focus", lit)
             style.element_create(f"{name}.icon", "image", draw(color), *states)
-            style.layout(name, [("Label.border", {"sticky": "nswe", "children": [
+            around = "Action.shape" if part == "folder" and "Row" in name else "Label.border"
+            style.layout(name, [(around, {"sticky": "nswe", "children": [
                 ("Label.padding", {"sticky": "nswe", "children": [
                     (f"{name}.icon", {"sticky": ""})]})]})])
         thin, thick = max(1, px(1)), max(2, px(2))
@@ -1431,6 +1434,20 @@ class App:
                 ("focus active", box("fill", "accent", thick)), ("active", box("fill", "fill")),
                 ("focus", box("card", "accent", thick)))
         style.layout("Row.TFrame", [("Row.shape", {"sticky": "nswe"})])
+
+        # Edit and the folder in a saved song's row: part of the row until reached with Tab.
+        def flat(fill):
+            return self.image(rounded(size, size, radius, c[fill], c[fill], 0, c[fill]))
+
+        def ringed(fill):
+            return self.image(rounded(size, size, radius, c[fill], c["accent"], thick, c[fill]))
+
+        element("Action", radius, flat("card"), ("pressed", flat("fill_press")),
+                ("focus active", ringed("fill")), ("active", flat("fill")),
+                ("focus", ringed("card")))
+        style.layout("Edit.Row.TLabel", [("Action.shape", {"sticky": "nswe", "children": [
+            ("Label.padding", {"sticky": "nswe", "children": [
+                ("Label.label", {"sticky": "nswe"})]})]})])
         radius = px(16)
         size = 2 * radius + px(20)
         element("Tile", radius, box("fill", "fill"))
@@ -1589,6 +1606,8 @@ class App:
                                    style="Slim.Horizontal.TProgressbar")
         self.show_button = ttk.Button(panel, text="Show in folder", style="Raised.TButton",
                                       command=self.show_file)
+        self.recent = saved["Recent"]
+        self.build_recent()
 
         self.found = ttk.Frame(card_box, height=px(334))
         self.found.grid(row=3, column=0, sticky="ew")
@@ -1688,6 +1707,86 @@ class App:
                             style="Segment.TRadiobutton").grid(row=0, column=i, sticky="ew")
         return row
 
+    def build_recent(self):
+        px = self.px
+        box = self.recent_box = ttk.Frame(self.home)
+        box.grid(row=10, column=0, sticky="ew", pady=(px(18), 0))
+        box.columnconfigure(0, weight=1)
+        ttk.Label(box, text="Recent searches", style="Strong.TLabel").grid(sticky="w", pady=(0, px(6)))
+        ttk.Button(box, text="Clear", width=0, style="Link.TButton", cursor="hand2",
+                   command=self.clear_recent).grid(row=0, column=1, pady=(0, px(6)))
+        self.recent_rows = []
+        for i in range(RECENT):
+            row = ttk.Frame(box, style="Row.TFrame", padding=(px(8), 0), cursor="hand2",
+                            takefocus=True)
+            row.grid(row=i + 1, column=0, columnspan=2, sticky="ew")
+            row.rowconfigure(0, minsize=px(36))
+            icon = ttk.Label(row, style="Waiting.Icon.Row.TLabel")
+            icon.grid(padx=(0, px(10)))
+            row.words = ttk.Label(row, style="Title.Row.TLabel")
+            row.words.grid(row=0, column=1)
+            row.parts = row, icon, row.words
+            for part in row.parts:
+                part.bind("<ButtonPress-1>",
+                          lambda _e, row=row: self.light_row(row, True, "pressed"))
+                part.bind("<ButtonRelease-1>", lambda _e, i=i: self.release_recent(i))
+            self.wire_row(row, i, self.search_again)
+            self.recent_rows.append(row)
+        self.refresh_recent()
+
+    def refresh_recent(self):
+        for i, row in enumerate(self.recent_rows):
+            if i < len(self.recent):
+                self.set_text(row.words, self.recent[i], self.px(430), self.strong)
+                row.grid()
+            else:
+                row.grid_remove()
+        if self.recent and not self.search_stop:
+            self.recent_box.grid()
+        else:
+            self.recent_box.grid_remove()
+
+    def save_recent(self, searches):
+        self.recent = searches[:RECENT]
+        save_setting("Recent", "\n".join(self.recent))
+        self.refresh_recent()
+
+    def add_recent(self):
+        if not self.playlist:
+            self.save_recent([self.words] + [words for words in self.recent
+                                             if words.lower() != self.words.lower()])
+
+    def clear_recent(self):
+        self.save_recent([])
+        self.entry.focus()
+
+    def release_recent(self, i):
+        row = self.recent_rows[i]
+        self.light_row(row, False)
+        if self.root.winfo_containing(*self.root.winfo_pointerxy()) in row.parts:
+            self.search_again(i)
+
+    def search_again(self, i):
+        words = self.recent[i]
+        self.entry.focus()
+        self.url.set(words)
+        self.search(words)
+
+    def wire_row(self, row, i, choose):
+        """Light a row up under the mouse, and let the keyboard reach it."""
+        def light(_event):
+            # Moving between a row's parts must not make it flicker.
+            under = self.root.winfo_containing(*self.root.winfo_pointerxy())
+            self.light_row(row, under in row.parts)
+
+        for part in row.parts:
+            part.bind("<Enter>", light)
+            part.bind("<Leave>", light)
+        for key in ("<Return>", "<space>"):
+            row.bind(key, lambda _e: choose(i))
+        row.bind("<Down>", lambda _e: self.move(i + 1))
+        row.bind("<Up>", lambda _e: self.move(i - 1))
+
     def build_results(self):
         px, found = self.px, self.found
         row = ttk.Frame(found)
@@ -1715,7 +1814,7 @@ class App:
         self.ring_size = 2 * px(11)
         # The tick drawn when a song is saved, and which song it's for.
         self.tick, self.ticked = tk.PhotoImage(master=self.root), None
-        self.stop_pressed = None
+        self.stop_pressed = self.pressed = None
         for i in range(PER_PAGE):
             row = ttk.Frame(found, style="Row.TFrame", padding=(px(6), 0, px(2), 0),
                             cursor="hand2", takefocus=True)
@@ -1732,29 +1831,22 @@ class App:
             row.detail.grid(row=2, column=1, sticky="w")
             row.retry = ttk.Label(row, text=" · Click to try again", style="Row.TLabel")
             row.check = ttk.Label(row, text="✓", style="Best.Row.TLabel")
+            row.edit = ttk.Label(row, text="Edit", style="Edit.Row.TLabel", takefocus=True,
+                                 padding=(px(10), px(12)))
             row.icon = ttk.Label(row, style="Row.TLabel", anchor="center")
             row.icon.grid(row=0, column=3, rowspan=4, sticky="nsew",
                           pady=px(8))  # clear of the round corners
-            row.edit = ttk.Label(row, text="Edit", style="Edit.Row.TLabel", padding=(px(10), px(14)))
             row.parts = (row, row.cover, row.title, row.detail, row.retry, row.check, row.icon,
                          row.edit)
-
-            def light(_event, row=row):
-                # Moving between a row's parts must not make it flicker.
-                under = self.root.winfo_containing(*self.root.winfo_pointerxy())
-                self.light_row(row, under in row.parts)
-
             for part in row.parts:
-                part.bind("<Enter>", light)
-                part.bind("<Leave>", light)
                 part.bind("<ButtonPress-1>", lambda event, row=row: self.press(row, event.widget))
                 part.bind("<ButtonRelease-1>", lambda _e, i=i: self.release(i))
-            row.bind("<Return>", lambda _e, i=i: self.pick(i))
-            row.bind("<space>", lambda _e, i=i: self.pick(i))
-            row.bind("<Down>", lambda _e, i=i: self.move(i + 1))
-            row.bind("<Up>", lambda _e, i=i: self.move(i - 1))
-            row.bind("<FocusIn>", lambda _e, row=row: row.state(["focus"]))
-            row.bind("<FocusOut>", lambda _e, row=row: row.state(["!focus"]))
+            self.wire_row(row, i, self.pick)
+            for part in (row.edit, row.icon):
+                for key in ("<Return>", "<space>"):
+                    part.bind(key, lambda _e, i=i, part=part: self.open_saved(i, part))
+                part.bind("<Down>", lambda _e, i=i: self.move(i + 1))
+                part.bind("<Up>", lambda _e, i=i: self.move(i - 1))
             self.rows.append(row)
 
     def empty_cover(self):
@@ -1963,6 +2055,7 @@ class App:
         self.view = view
         if view is self.home:
             self.showing += 1
+            self.refresh_recent()
         for part in (self.home, self.found, self.options, self.editor):
             if part is not None and part is not view:
                 part.grid_remove()
@@ -2038,15 +2131,22 @@ class App:
             self.entry.focus()
 
     def move(self, i):
-        """Arrow keys: from the search box down through the results and back."""
-        if self.found.winfo_ismapped():
-            if i < 0:
-                self.entry.focus()
-            elif i < PER_PAGE and self.rows[i].winfo_ismapped():
-                self.rows[i].focus()
+        """Arrow keys: from the search box down through the rows under it and back."""
+        rows = self.rows if self.view is self.found else self.recent_rows
+        if i < 0:
+            self.entry.focus()
+        elif i < len(rows) and rows[i].winfo_ismapped():
+            rows[i].focus()
+
+    def aim(self, row, part):
+        """What a click on part of a row is for: Edit, the folder or the row itself."""
+        if part in (row.edit, row.icon) and row.edit.winfo_manager():  # a saved song
+            return part
+        return row if part in row.parts else None
 
     def press(self, row, part):
         self.light_row(row, True, "pressed")
+        self.pressed = self.aim(row, part)
         # A double-click on the arrow must not stop the song it just started.
         if (part is row.icon and row is self.song_row
                 and time.monotonic() - self.song_started > .6):
@@ -2062,15 +2162,19 @@ class App:
             if under is row.icon and self.active and stop is self.active[1]:
                 self.stop_processes(stop)
             self.draw_ring()
-        elif under in (row.edit, row.icon) and row.edit.winfo_manager():  # a saved song
-            path = self.saved_file(self.page_videos()[i]["id"])
-            if path:
-                (self.open_edit if under is row.edit else self.show_file)(path)
+        elif under and self.aim(row, under) is self.pressed:
+            if self.pressed is row:
+                self.pick(i)
             else:
-                self.cannot_edit(MISSING_SONG)
-                self.refresh_results()
-        elif under in row.parts:
-            self.pick(i)
+                self.open_saved(i, under)
+
+    def open_saved(self, i, part):
+        path = self.saved_file(self.page_videos()[i]["id"])
+        if path:
+            (self.open_edit if part is self.rows[i].edit else self.show_file)(path)
+        else:
+            self.cannot_edit(MISSING_SONG)
+            self.refresh_results()
 
     def pick(self, i):
         videos = self.page_videos()
@@ -2104,7 +2208,8 @@ class App:
                      else "error" if key in self.failed else "done" if saved else "save")
             moving = self.ring if key == working else self.tick if key == self.ticked else ""
             row.icon.config(image=moving, style="Row.TLabel" if moving
-                            else f"{state.title()}.Icon.Row.TLabel")
+                            else f"{state.title()}.Icon.Row.TLabel",
+                            takefocus=state == "done" and key != working)
             width = self.px(326)
             row.retry.grid_remove()
             row.check.grid_remove()
@@ -2959,8 +3064,9 @@ class App:
         elif not link:
             self.search(" ".join(text.split())[:200])
         elif words:
-            self.url.set(words[0])
-            self.search(words[0][:200])
+            words = " ".join(words[0].split())[:200]
+            self.url.set(words)
+            self.search(words)
         elif not is_youtube_url(link):
             self.input_error("That isn’t a YouTube link",
                              "Copy it from the video’s address bar or Share button, "
@@ -2984,6 +3090,7 @@ class App:
             self.stop_processes(self.search_stop)
         if words == self.words and self.results:
             self.search_stop = None
+            self.add_recent()
             self.show_page(0)
             return
         self.search_stop = stop = threading.Event()
@@ -3295,6 +3402,7 @@ class App:
         if stop is not self.search_stop:
             return
         self.search_stop = None
+        self.refresh_recent()
         self.label_entry()
         if kind == "results" and self.songs:
             value, self.missing = match_songs(value, self.songs)
@@ -3310,12 +3418,15 @@ class App:
                 self.show_status("Cancelled", "Start again whenever you like.")
             elif kind == "error":
                 self.show_status("Couldn’t search YouTube", self.reason(value), "error")
+            elif value and not self.playlist:
+                self.show_status("", "")  # it's the first of the recent searches
             elif value:
                 self.show_status("Choose a song", f"Press {self.button_text()} to see the list again.")
             else:
                 self.show_status("Nothing found", "Check the spelling or try different words.", "error")
         if not stop.is_set() and kind == "results" and value:
             self.results = value
+            self.add_recent()
             if not self.editing():
                 self.entry.focus()
             self.show_page(0)
