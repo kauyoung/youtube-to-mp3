@@ -16,17 +16,17 @@ Get audio ready for your guitar videos and highlight reels. Trim a song, cut a c
 - **Open in Reaper** with the clip on a track and the speed already set.
 - **Send to DaVinci Resolve** with a marker on every beat.
 
-![A clip playing on the Edit screen, in the dark look](docs/edit.png)
+![A clip playing on the Edit screen](docs/edit.png)
 
 **Get the audio**
 
 - **Paste a link**, a playlist or a list of songs, or search by name.
-- **WAV or MP3.** WAV for editing, MP3 for smaller files.
+- **MP3 or WAV.** MP3 for smaller files, WAV for editing.
 - **See what you already have**, so you don't save it twice.
 
 It comes in light and dark, or can match your computer.
 
-![Search results in the light look](docs/results.png)
+![Search results](docs/results.png)
 
 ## Install
 

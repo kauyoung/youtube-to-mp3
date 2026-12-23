@@ -40,7 +40,7 @@ QUALITIES = {
     "Small, 128 kbps": "128K",
 }
 CHOICES = {  # the first of each is what a new user gets
-    "Format": ("WAV", "MP3"),
+    "Format": ("MP3", "WAV"),
     "Quality": tuple(QUALITIES),
     "Finish": ("Do nothing", "Show in folder"),
     "Appearance": ("Automatic", "Light", "Dark"),
