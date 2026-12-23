@@ -5,7 +5,7 @@ Get audio ready for your guitar videos and highlight reels. Trim a song, cut a c
 > [!IMPORTANT]
 > **Only download videos you own or have permission to download.** Please read the [legal notice](#legal-notice) first.
 
-![The Edit screen in the dark look](docs/edit.png)
+![The first page, with a box to search YouTube or paste a link](docs/home.png)
 
 ## What it does
 
@@ -15,6 +15,8 @@ Get audio ready for your guitar videos and highlight reels. Trim a song, cut a c
 - **Start and end on a beat.** The app finds the beat and shows the speed, and the key when it's clear.
 - **Open in Reaper** with the clip on a track and the speed already set.
 - **Send to DaVinci Resolve** with a marker on every beat.
+
+![A clip playing on the Edit screen, in the dark look](docs/edit.png)
 
 **Get the audio**
 
