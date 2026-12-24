@@ -5,7 +5,7 @@ Get audio ready for your guitar videos and highlight reels. Trim a song, cut a c
 > [!IMPORTANT]
 > **Only download videos you own or have permission to download.** Please read the [legal notice](#legal-notice) first.
 
-![The first page, with a box to search YouTube or paste a link](docs/home.png)
+![The first page, with a box to search YouTube or paste a link, and your recent searches](docs/recent.png)
 
 ## What it does
 
@@ -17,8 +17,6 @@ Get audio ready for your guitar videos and highlight reels. Trim a song, cut a c
 - **Search again** from your recent searches. Remove one with its X, or clear them all.
 
 ![Search results](docs/results.png)
-
-![Recent searches on the first page, each with an X to remove it](docs/recent.png)
 
 **Edit**
 
