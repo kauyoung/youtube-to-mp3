@@ -1,6 +1,6 @@
-# YouTube → MP3
+# YouTube to MP3
 
-Get audio ready for your guitar videos and highlight reels. Trim a song, cut a clip on the beat, and open it in Reaper or DaVinci Resolve. A small, clean desktop app for Windows and Mac, with no ads and no account.
+Get audio ready for your guitar videos and highlight reels. Save songs from YouTube as MP3 or WAV, trim them, cut a clip on the beat, and open it in Reaper or DaVinci Resolve. A free, open source desktop app for Windows and Mac, with no ads and no account.
 
 > [!IMPORTANT]
 > **Only download videos you own or have permission to download.** Please read the [legal notice](#legal-notice) first.
