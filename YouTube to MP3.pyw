@@ -1301,8 +1301,6 @@ class App:
         style.configure("Title.TLabel", font=self.action)
         style.configure("Note.TLabel", foreground=c["muted"])
         style.configure("Error.Note.TLabel", foreground=c["error"])
-        style.configure("Summary.TLabel", foreground=c["muted"])
-        style.map("Summary.TLabel", foreground=[("active", c["accent"])])
         style.layout("Link.TButton", [("Button.label", {})])
         style.configure("Link.TButton", background=c["card"], foreground=c["accent"], font=self.strong)
         style.map("Link.TButton", background=[], font=[("active", self.under), ("focus", self.under)])
@@ -1580,9 +1578,13 @@ class App:
         box.columnconfigure(0, weight=1)
         self.button = ttk.Button(box, style="Primary.TButton", command=self.start)
         self.button.grid(row=7, column=0, sticky="ew")
-        self.summary = ttk.Label(box, style="Summary.TLabel", cursor="hand2")
-        self.summary.grid(row=8, column=0, pady=(px(12), 0))
-        self.summary.bind("<Button-1>", lambda _e: self.toggle_settings())
+        row = ttk.Frame(box)
+        row.grid(row=8, column=0, pady=(px(12), 0))
+        self.summary = ttk.Label(row, style="Note.TLabel")
+        self.summary.grid()
+        self.folder_link = ttk.Button(row, style="Link.TButton", width=0, cursor="hand2",
+                                      command=self.open_folder)
+        self.folder_link.grid(row=0, column=1, padx=(px(4), 0))
 
         # What's happening now. Hidden until there is something to show.
         self.art_size = px(112), px(63)
@@ -1642,8 +1644,11 @@ class App:
     def settings_changed(self):
         folder, kind = self.folder.get(), self.format.get()
         self.set_text(self.folder_label, folder, self.px(355), middle=True)
-        name = self.shorten(os.path.basename(folder) or folder, self.px(300))
-        self.summary.config(text=f"Saving {kind} files to {name}")
+        name = self.shorten(os.path.basename(folder), self.px(260))
+        # A whole drive has no name.
+        self.summary.config(text=f"Saving {kind} files to" + (" your" if name else ""))
+        self.folder_link.config(
+            text=f"{name} folder" if name else self.shorten(folder, self.px(300)))
         if kind == "MP3":
             self.wav_note.grid_remove()
             self.quality_row.grid()
@@ -3024,6 +3029,24 @@ class App:
         if chosen:
             self.folder.set(os.path.normpath(chosen))
 
+    def have_folder(self):
+        if os.path.isdir(self.folder.get()):
+            return True
+        if self.active or self.search_stop:
+            self.label_entry("Your save folder is missing", "Error.Strong.TLabel")
+        else:
+            self.show(self.home)
+            self.show_status("Your save folder is missing", "Choose another one in Settings.", "error")
+        return False
+
+    def open_folder(self):
+        if not self.have_folder():
+            return
+        if MAC:
+            subprocess.run(["open", self.folder.get()])
+        else:
+            os.startfile(self.folder.get())
+
     def show_file(self, clip=None):
         path = clip or self.saved
         if path and os.path.exists(path) and MAC:
@@ -3129,13 +3152,7 @@ class App:
                       for video in videos))
 
     def enqueue(self, videos, entry=None):
-        if not os.path.isdir(self.folder.get()):
-            if self.active:
-                self.label_entry("Your save folder is missing", "Error.Strong.TLabel")
-            else:
-                self.show(self.home)
-                self.show_status("Your save folder is missing",
-                                 "Choose another one in Settings.", "error")
+        if not self.have_folder():
             return
         queued = {job["key"] for job in self.pending}
         if self.active and not self.active[1].is_set():
